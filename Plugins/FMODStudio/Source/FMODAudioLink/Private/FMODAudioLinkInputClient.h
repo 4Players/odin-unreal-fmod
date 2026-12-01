@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2024-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #pragma once
 
@@ -31,7 +31,7 @@ public:
     // Called from Consumer thread at game tick rate.
     void UpdateWorldState(const FWorldState&);
     // Called from FMOD thread.
-    bool GetSamples(void* data, unsigned int datalen);
+    bool GetSamples(float* data, unsigned int datalen);
 
     IBufferedAudioOutput::FBufferFormat* GetFormat();
 
@@ -40,6 +40,7 @@ public:
 
     FName GetProducerName() const { return ProducerName; }
     FMOD::Studio::EventInstance* EventInstance;
+    bool bShouldDelayStart = 0;
 
 private:
     void Register(const FName& NameOfProducingSource);
@@ -51,8 +52,8 @@ private:
     IBufferedAudioOutput::FBufferFormat UnrealFormat;
 
     FName ProducerName;
-    int32 NumStarvedBuffersInARow = 0;
     FDelegateHandle IsLoadedHandle;
+    bool bExitEarly = 0;
 };
 
 using FSharedFMODAudioLinkInputClientPtr = TSharedPtr<FFMODAudioLinkInputClient, ESPMode::ThreadSafe>;

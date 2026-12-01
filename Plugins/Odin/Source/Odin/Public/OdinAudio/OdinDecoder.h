@@ -1,4 +1,4 @@
-/* Copyright (c) 2022-2025 4Players GmbH. All rights reserved. */
+/* Copyright (c) 2020-2026 4Players GmbH. All rights reserved. */
 
 #pragma once
 
@@ -13,6 +13,18 @@
 #include "UObject/StrongObjectPtr.h"
 
 #include "OdinDecoder.generated.h"
+
+/**
+ * The native decoder handle shared with the sound generators of a decoder, which pop from it on the audio render thread.
+ * Recreating the native decoder replaces the handle in place, so attached generators follow it without being assigned again.
+ * Generators hold the lock while popping, so once the decoder cleared the handle no pop (and no audio event fired by one) is running.
+ * @remarks Not needed for memory safety: native handles are ids in a native registry, calls with a freed handle fail with
+ * ODIN_ERROR_ARGUMENT_INVALID_HANDLE and a running call keeps its decoder alive until it returns.
+ */
+struct FOdinDecoderHandleCell {
+    FCriticalSection Lock;
+    OdinDecoder     *Handle = nullptr;
+};
 
 /**
  * Represents a decoder for media streams from remote voice chat clients, which encapsulates all
@@ -148,7 +160,7 @@ class ODIN_API UOdinDecoder : public UObject
     UOdinPipeline *Pipeline = nullptr;
 
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = "Odin|Channels")
-    FOdinChannelMask ChannelMask;
+    FOdinChannelMask ChannelMask = FOdinChannelMask::CreateFull();
 
     UPROPERTY(BlueprintReadOnly, Category = "Odin")
     int32 SampleRate = 48000;
@@ -172,11 +184,19 @@ class ODIN_API UOdinDecoder : public UObject
      */
     void SetHandle(OdinDecoder *NewHandle);
 
+    TSharedRef<FOdinDecoderHandleCell, ESPMode::ThreadSafe> GetHandleCell() const
+    { return HandleCell; }
+
   protected:
     virtual void BeginDestroy() override;
 
   private:
+    /** Detaches sound generators and the pipeline wrapper before the native decoder is freed. */
+    void ReleaseNativeReferences();
+
     UPROPERTY()
     UOdinHandle *Handle;
-    static void  HandleOdinAudioEventCallback(OdinDecoder *DecoderHandle, const OdinAudioEvents Events, TWeakObjectPtr<UObject> UserData = nullptr);
+
+    TSharedRef<FOdinDecoderHandleCell, ESPMode::ThreadSafe> HandleCell = MakeShared<FOdinDecoderHandleCell, ESPMode::ThreadSafe>();
+    static void HandleOdinAudioEventCallback(OdinDecoder *DecoderHandle, const OdinAudioEvents Events, TWeakObjectPtr<UObject> UserData = nullptr);
 };

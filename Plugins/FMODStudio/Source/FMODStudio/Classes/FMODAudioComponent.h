@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #pragma once
 
@@ -140,16 +140,20 @@ class FMODSTUDIO_API UFMODAudioComponent : public USceneComponent
 
     friend struct FFMODEventControlExecutionToken;
     friend struct FPlayingToken;
-    friend FMOD_RESULT F_CALLBACK UFMODAudioComponent_EventCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *event, void *parameters);
+    friend FMOD_RESULT F_CALL UFMODAudioComponent_EventCallback(FMOD_STUDIO_EVENT_CALLBACK_TYPE type, FMOD_STUDIO_EVENTINSTANCE *event, void *parameters);
 
 public:
     /** The event asset to use for this sound. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FMODAudio)
-    UFMODEvent* Event;
+    TObjectPtr<UFMODEvent> Event;
 
     /** Event parameter cache. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, SimpleDisplay, Category = FMODAudio)
     TMap<FName, float> ParameterCache;
+
+    /** Event parameter cache for automated parameters. */
+    UPROPERTY(VisibleAnywhere, BlueprintReadOnly, SimpleDisplay, Category = FMODAudio)
+    TMap<FName, float> AutomatedParameterCache;
 
     /** Sound name used for programmer sound.  Will look up the name in any loaded audio table. */
     UPROPERTY(EditAnywhere, BlueprintReadWrite, Category = FMODAudio)
@@ -284,26 +288,39 @@ public:
     /** Actual Studio instance handle. */
     FMOD::Studio::EventInstance *StudioInstance;
 
-// Begin UObject interface.
+    // Begin UObject interface.
 #if WITH_EDITOR
     virtual void PostEditChangeProperty(FPropertyChangedEvent &e) override;
 #endif // WITH_EDITOR
     virtual void PostLoad() override;
-// End UObject interface.
+    // End UObject interface.
 
-// Begin USceneComponent Interface
+    // Begin USceneComponent Interface
     virtual void Activate(bool bReset = false) override;
     virtual void Deactivate() override;
-// End USceneComponent Interface
+    /** Called when a component is registered, after Scene is set, but before CreateRenderState_Concurrent or OnCreatePhysicsState are called. */
+    virtual void OnRegister() override;
+    /** Called when a component is unregistered. Called after DestroyRenderState_Concurrent and OnDestroyPhysicsState are called. */
+    virtual void OnUnregister() override;
+    // End USceneComponent Interface
+
+    // Begin ActorComponent interface.
+    /** Overridable native event for when play begins for this actor. */
+    virtual void BeginPlay() override;
+    /** Overridable function called whenever this actor is being removed from a level. */
+    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
+    /** Function called every frame on this ActorComponent. Only executes if the component is registered, and also PrimaryComponentTick.bCanEverTick must be set to true. */
+    virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction) override;
+    // End ActorComponent interface.
 
 protected:
-// Begin UObject interface.
+    // Begin UObject interface.
     virtual void OnUpdateTransform(EUpdateTransformFlags UpdateTransformFlags, ETeleportType Teleport = ETeleportType::None) override;
-// End UObject interface.
+    // End UObject interface.
 
-// Begin USceneComponent Interface
+    // Begin USceneComponent Interface
     virtual FString GetDetailedInfoInternal() const override;
-// End USceneComponent Interface
+    // End USceneComponent Interface
 
 private:
     bool bDefaultParameterValuesCached;
@@ -365,23 +382,6 @@ private:
     void EventCallbackSoundStopped();
     bool TriggerSoundStoppedDelegate;
 
-// Begin ActorComponent interface.
-    /** Called when a component is registered, after Scene is set, but before CreateRenderState_Concurrent or OnCreatePhysicsState are called. */
-    virtual void OnRegister() override;
-
-    /** Called when a component is unregistered. Called after DestroyRenderState_Concurrent and OnDestroyPhysicsState are called. */
-    virtual void OnUnregister() override;
-
-    /** Overridable native event for when play begins for this actor. */
-    virtual void BeginPlay() override;
-
-    /** Overridable function called whenever this actor is being removed from a level. */
-    virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
-
-    /** Function called every frame on this ActorComponent. Only executes if the component is registered, and also PrimaryComponentTick.bCanEverTick must be set to true. */
-    virtual void TickComponent(float DeltaTime, enum ELevelTick TickType, FActorComponentTickFunction *ThisTickFunction) override;
-// End ActorComponent interface.
-
 #if WITH_EDITORONLY_DATA
     void UpdateSpriteTexture();
 #endif
@@ -396,9 +396,6 @@ private:
 
     /** Release the Studio Instance. */
     void ReleaseEventInstance();
-
-    /** Check if a parameter is game controlled or automated to determine if it should be cached. */
-    bool ShouldCacheParameter(const FMOD_STUDIO_PARAMETER_DESCRIPTION& ParameterDescription);
 
     /** Return a cached reference to the current IFMODStudioModule.*/
     IFMODStudioModule& GetStudioModule()
@@ -456,4 +453,7 @@ private:
 
     /** To prevent restarting by delayed state restore from sequencer. */
     bool bPlayEnded;
+
+    FVector Velocity;
+    FVector LastLocation;
 };

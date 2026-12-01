@@ -18,6 +18,7 @@
 #include "SourceControlHelpers.h"
 #include "HAL/FileManager.h"
 #include "Misc/MessageDialog.h"
+#include "DataTableEditorUtils.h"
 
 #include "fmod_studio.hpp"
 
@@ -33,8 +34,9 @@ FFMODAssetBuilder::~FFMODAssetBuilder()
 
 void FFMODAssetBuilder::Create()
 {
+    // We cannot grab a System from IFMODStudioModule::GetStudioSystem() because this class may be called from the commandlet.
     verifyfmod(FMOD::Studio::System::create(&StudioSystem));
-    FMOD::System *lowLevelSystem = nullptr;
+    FMOD::System* lowLevelSystem = nullptr;
     verifyfmod(StudioSystem->getCoreSystem(&lowLevelSystem));
     verifyfmod(lowLevelSystem->setOutput(FMOD_OUTPUTTYPE_NOSOUND_NRT));
     verifyfmod(StudioSystem->initialize(1, FMOD_STUDIO_INIT_ALLOW_MISSING_PLUGINS | FMOD_STUDIO_INIT_SYNCHRONOUS_UPDATE, FMOD_INIT_MIX_FROM_UPDATE,
@@ -43,6 +45,7 @@ void FFMODAssetBuilder::Create()
 
 void FFMODAssetBuilder::ProcessBanks()
 {
+    FlushAsyncLoading();
     TArray<UObject*> AssetsToSave;
     TArray<UObject*> AssetsToDelete;
     const UFMODSettings& Settings = *GetDefault<UFMODSettings>();
@@ -127,7 +130,7 @@ void FFMODAssetBuilder::BuildAssets(const UFMODSettings& InSettings, const FStri
             bool bAssetLookupCreated = false;
             bool bAssetLookupModified = false;
 
-            UDataTable *AssetLookup = FindObject<UDataTable>(AssetLookupPackage, *AssetLookupName, true);
+            UDataTable *AssetLookup = FindObject<UDataTable>(AssetLookupPackage, *AssetLookupName, EFindObjectFlags::ExactClass);
 
             if (!AssetLookup)
             {
@@ -190,8 +193,7 @@ void FFMODAssetBuilder::BuildAssets(const UFMODSettings& InSettings, const FStri
                         UE_LOG(LogFMOD, Log, TEXT("Deleting stale asset %s/%s."), *Entry.Value.PackageName, *Entry.Value.AssetName);
                         AssetsToDelete.Add(Asset);
                     }
-
-                    AssetLookup->RemoveRow(Entry.Key);
+                    FDataTableEditorUtils::RemoveRow(AssetLookup, Entry.Key);
                 }
 
                 bAssetLookupModified = true;
@@ -219,7 +221,7 @@ void FFMODAssetBuilder::BuildBankLookup(const FString &AssetName, const FString 
     bool bCreated = false;
     bool bModified = false;
 
-    BankLookup = FindObject<UFMODBankLookup>(Package, *AssetName, true);
+    BankLookup = FindObject<UFMODBankLookup>(Package, *AssetName, EFindObjectFlags::ExactClass);
 
     if (!BankLookup)
     {
@@ -358,9 +360,8 @@ void FFMODAssetBuilder::BuildBankLookup(const FString &AssetName, const FString 
     {
         for (const auto& RowName : StaleBanks)
         {
-            BankLookup->DataTable->RemoveRow(RowName);
+            FDataTableEditorUtils::RemoveRow(BankLookup->DataTable, RowName);
         }
-
         bModified = true;
     }
 
@@ -382,7 +383,7 @@ void FFMODAssetBuilder::BuildBankLookup(const FString &AssetName, const FString 
         }
         for (auto& rowname : RowsToRemove)
         {
-            outerrow->Banks->RemoveRow(rowname);
+            FDataTableEditorUtils::RemoveRow(outerrow->Banks, rowname);
             bModified = true;
         }
     }
@@ -582,7 +583,7 @@ UFMODAsset *FFMODAssetBuilder::CreateAsset(const AssetCreateInfo& CreateInfo, TA
         UPackage *ReverbPackage = CreatePackage(*ReverbPackagePath);
         ReverbPackage->FullyLoad();
 
-        UFMODSnapshotReverb *AssetReverb = FindObject<UFMODSnapshotReverb>(ReverbPackage, *SanitizedAssetName, true);
+        UFMODSnapshotReverb *AssetReverb = FindObject<UFMODSnapshotReverb>(ReverbPackage, *SanitizedAssetName, EFindObjectFlags::ExactClass);
         bCreated = false;
         bModified = false;
 
@@ -676,7 +677,7 @@ void FFMODAssetBuilder::DeleteAssets(TArray<UObject*>& AssetsToDelete)
     }
 
     // Use ObjectTools to delete assets - ObjectTools::DeleteObjects handles confirmation, source control, and making read only files writables
-    ObjectTools::DeleteObjects(ObjectsToDelete, !IsRunningCommandlet());
+    ObjectTools::DeleteObjects(ObjectsToDelete, !(IsRunningCommandlet() || GIsRunningUnattendedScript));
 }
 
 #undef LOCTEXT_NAMESPACE

@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 using UnrealBuildTool;
 using System;
 using System.IO;
@@ -19,13 +19,13 @@ namespace UnrealBuildTool.Rules
         protected virtual bool ConsoleDelayLoad             { get { return false; } }
         protected virtual bool LinkDebugFiles               { get { return false; } }
         protected virtual bool CopyLibs                     { get { return false; } }
+        protected virtual bool ImportLibraries              { get { return false; } }
 
         public FMODStudio(ReadOnlyTargetRules Target) : base(Target)
         {
             PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
-            PrivatePCHHeaderFile = "Private/FMODStudioPrivatePCH.h";
 
-            bUseUnity = false;
+            bUseUnity = true;
 
             PublicIncludePaths.Add(Path.Combine(ModuleDirectory, "Public/FMOD"));
             PrivateIncludePaths.Add(Path.Combine(ModuleDirectory, "Classes"));
@@ -78,10 +78,12 @@ namespace UnrealBuildTool.Rules
 
             string linkExtension = "";
             string dllExtension = "";
+            string staticLibExtension = "";
             string libPrefix = "";
             string libPath = FMODLibDir;
 
             bool bAddRuntimeDependencies = true;
+            bool bImportLibraries = ImportLibraries;
             bool bAddDelayLoad = false;
             bool bLinkDebugFiles = false;
 
@@ -101,8 +103,6 @@ namespace UnrealBuildTool.Rules
                 {
                     linkExtension = dllExtension = ".dylib";
                     libPrefix = "lib";
-
-                    libPath = System.IO.Path.Combine(ModuleDirectory, "../../Libs/Mac/");
                 }
                 else if (Target.Platform == UnrealTargetPlatform.Android)
                 {
@@ -114,17 +114,20 @@ namespace UnrealBuildTool.Rules
                 {
                     linkExtension = "_iphoneos.a";
                     libPrefix = "lib";
+                    staticLibExtension = ".a";
                     bAddRuntimeDependencies = false;
+                    bImportLibraries = true;
                 }
                 else if (Target.Platform == UnrealTargetPlatform.TVOS)
                 {
                     linkExtension = "_appletvos.a";
                     libPrefix = "lib";
+                    staticLibExtension = ".a";
                     bAddRuntimeDependencies = false;
+                    bImportLibraries = true;
                 }
                 else if (Target.Platform == UnrealTargetPlatform.Linux)
                 {
-                    libPath = System.IO.Path.Combine(libPath, "x86_64");
                     linkExtension = ".so";
                     dllExtension = ".so";
                     libPrefix = "lib";
@@ -133,6 +136,7 @@ namespace UnrealBuildTool.Rules
             else
             {
                 linkExtension = ConsoleLinkExt;
+                staticLibExtension = ConsoleLinkExt;
                 dllExtension = ConsoleDllExt;
                 libPrefix = ConsoleLibPrefix;
 
@@ -156,7 +160,7 @@ namespace UnrealBuildTool.Rules
             string fmodDllPath = System.IO.Path.Combine(libPath, fmodDllName);
             string fmodStudioDllPath = System.IO.Path.Combine(libPath, fmodStudioDllName);
 
-            System.Collections.Generic.List<string> plugins = GetPlugins(libPath);
+            System.Collections.Generic.List<string> plugins = GetPlugins(Target, libPath);
 
             if (Target.IsInPlatformGroup(UnrealPlatformGroup.Android))
             {
@@ -191,9 +195,19 @@ namespace UnrealBuildTool.Rules
                 RuntimeDependencies.Add(fmodStudioDllPath);
                 foreach (string plugin in plugins)
                 {
-                    string pluginPath = System.IO.Path.Combine(libPath, plugin + dllExtension);
+                    string pluginPath = System.IO.Path.Combine(libPath, libPrefix + plugin + dllExtension);
                     System.Console.WriteLine("Adding reference to FMOD plugin: " + pluginPath);
                     RuntimeDependencies.Add(pluginPath);
+                }
+            }
+
+            if (bImportLibraries)
+            {
+                foreach (string plugin in plugins)
+                {
+                    string pluginPath = System.IO.Path.Combine(libPath, libPrefix + plugin + staticLibExtension);
+                    System.Console.WriteLine("Adding reference to FMOD plugin: " + pluginPath);
+                    PublicAdditionalLibraries.Add(pluginPath);
                 }
             }
 
@@ -234,29 +248,32 @@ namespace UnrealBuildTool.Rules
             FMODAudioLinkEditor.Apply(this, Target);
         }
 
-        private System.Collections.Generic.List<string> GetPlugins(string BasePath)
+        private System.Collections.Generic.List<string> GetPlugins(ReadOnlyTargetRules Target, string BasePath)
         {
             System.Collections.Generic.List<string> AllPlugins = new System.Collections.Generic.List<string>();
-            string PluginListName = System.IO.Path.Combine(BasePath, "plugins.txt");
-            if (System.IO.File.Exists(PluginListName))
+
+            if (Target.ProjectFile == null)
+            {
+                System.Console.WriteLine("Target.ProjectFile is null, skipping plugin detection");
+            }
+            else
             {
                 try
                 {
-                    foreach (string FullEntry in System.IO.File.ReadAllLines(PluginListName))
+                    ConfigHierarchy Ini = ConfigCache.ReadHierarchy(ConfigHierarchyType.Engine, EpicGames.Core.DirectoryReference.FromFile(Target.ProjectFile), Target.Platform);
+
+                    if (Ini != null && Ini.GetArray("/Script/FMODStudio.FMODSettings", "PluginFiles", out AllPlugins))
                     {
-                        string Entry = FullEntry.Trim();
-                        if (Entry.Length > 0)
-                        {
-                            AllPlugins.Add(Entry);
-                        }
+                        System.Console.WriteLine("PluginFiles: {0}", string.Join(", ", AllPlugins));
                     }
                 }
                 catch (System.Exception ex)
                 {
-                    System.Console.WriteLine("Failed to read plugin list file: {0}", ex.Message);
+                    System.Console.WriteLine("Failed to read plugin list: {0}", ex.Message);
                 }
             }
-            return AllPlugins;
+
+            return AllPlugins ?? new System.Collections.Generic.List<string>();
         }
 
         public void AddModule(string Module, bool AddPublic = true)

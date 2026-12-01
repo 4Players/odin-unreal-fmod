@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2024-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #include "FMODAudioLinkComponent.h"
 #include "FMODAudioLinkFactory.h"

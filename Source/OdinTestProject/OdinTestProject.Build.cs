@@ -8,8 +8,8 @@ public class OdinTestProject : ModuleRules
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
 
-		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "HeadMountedDisplay", "Odin", "OdinLibrary" });
+		PublicDependencyModuleNames.AddRange(new string[] { "Core", "CoreUObject", "Engine", "InputCore", "HeadMountedDisplay"});
 
-        PrivateDependencyModuleNames.AddRange(new string[] { "FMODStudio" } );
+        PrivateDependencyModuleNames.AddRange(new string[] { "FMODStudio",  "Odin", "OdinLibrary"  } );
     }
 }

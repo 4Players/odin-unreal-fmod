@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #include "Sequencer/FMODChannelEditors.h"
 #include "ISequencerChannelInterface.h"
@@ -10,6 +10,7 @@
 #include "Editor/EditorWidgets/Public/SEnumCombo.h"
 #include "EditorStyleSet.h"
 #include "Channels/MovieSceneChannelTraits.h"
+#include "ISequencer.h"
 
 class SFMODEventControlKeyEditor : public SCompoundWidget
 {
@@ -131,8 +132,7 @@ bool CanCreateKeyEditor(const FFMODEventControlChannel *Channel)
     return true;
 }
 
-TSharedRef<SWidget> CreateKeyEditor(const TMovieSceneChannelHandle<FFMODEventControlChannel> &Channel, UMovieSceneSection *Section,
-    const FGuid &InObjectBindingID, TWeakPtr<FTrackInstancePropertyBindings> PropertyBindings, TWeakPtr<ISequencer> InSequencer)
+TSharedRef<SWidget> CreateKeyEditor(const TMovieSceneChannelHandle<FFMODEventControlChannel> &Channel, const UE::Sequencer::FCreateKeyEditorParams& Params)
 {
     const FFMODEventControlChannel *RawChannel = Channel.Get();
 
@@ -142,7 +142,7 @@ TSharedRef<SWidget> CreateKeyEditor(const TMovieSceneChannelHandle<FFMODEventCon
     }
 
     UEnum *Enum = RawChannel->GetEnum();
-    return SNew(SFMODEventControlKeyEditor, Channel, Section, InSequencer, Enum);
+	return SNew(SFMODEventControlKeyEditor, Channel, TWeakObjectPtr(Params.OwningSection), Params.Sequencer.ToWeakPtr(), Enum);
 }
 
 void DrawKeys(FFMODEventControlChannel *Channel, TArrayView<const FKeyHandle> InKeyHandles, const UMovieSceneSection* InOwner, TArrayView<FKeyDrawParams> OutKeyDrawParams)

@@ -1,4 +1,4 @@
-/* Copyright (c) 2022-2025 4Players GmbH. All rights reserved. */
+/* Copyright (c) 2020-2026 4Players GmbH. All rights reserved. */
 #include "OdinAudio/OdinChannelMask.h"
 
 FOdinChannelMask::FOdinChannelMask()
@@ -10,7 +10,7 @@ FOdinChannelMask::FOdinChannelMask(const uint64 InitialMask)
 { SetChannelMask(InitialMask); }
 
 FOdinChannelMask FOdinChannelMask::CreateFull()
-{ return FOdinChannelMask(~static_cast<uint64>(0)); }
+{ return FOdinChannelMask(~static_cast<uint64>(0)); } // 0xFFFFFFFFFFFFFFFF
 
 FOdinChannelMask FOdinChannelMask::CreateEmpty()
 { return FOdinChannelMask(); }
@@ -20,7 +20,7 @@ bool FOdinChannelMask::IsSet(uint64 mask) const
 
 uint64 FOdinChannelMask::Set(int32 index, bool bSet)
 {
-    if (index > 63) {
+    if (index < 0 || index > 63) {
         return ChannelMask;
     }
 
@@ -30,7 +30,7 @@ uint64 FOdinChannelMask::Set(int32 index, bool bSet)
 
 uint64 FOdinChannelMask::Flip(int32 index)
 {
-    if (index > 63)
+    if (index < 0 || index > 63)
         return ChannelMask;
 
     return ChannelMask ^= (static_cast<uint64_t>(1) << index);

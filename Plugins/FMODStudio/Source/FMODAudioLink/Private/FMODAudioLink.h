@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2024-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #pragma once
 
@@ -27,10 +27,6 @@ struct FFMODAudioLink : IAudioLink
         if (ConsumerSP.IsValid())
         {
             ConsumerSP->Stop();
-        }
-        if (AudioDevice && ProducerSP.IsValid())
-        {
-            ProducerSP->Stop(AudioDevice);
         }
     }
 };

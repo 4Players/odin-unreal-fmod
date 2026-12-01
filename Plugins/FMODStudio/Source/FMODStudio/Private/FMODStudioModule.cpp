@@ -1,9 +1,10 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #include "FMODStudioModule.h"
 #include "FMODSettings.h"
 #include "FMODAudioComponent.h"
 #include "FMODBlueprintStatics.h"
+#include "FMODCallbackHandler.h"
 #include "FMODAssetTable.h"
 #include "FMODFileCallbacks.h"
 #include "FMODUtils.h"
@@ -34,7 +35,6 @@
 
 #include "fmod_studio.hpp"
 #include "fmod_errors.h"
-#include "FMODStudioPrivatePCH.h"
 
 #include <atomic>
 
@@ -44,6 +44,7 @@
 
 #if PLATFORM_IOS || PLATFORM_TVOS
 #include <AVFoundation/AVAudioSession.h>
+#include <UIKit/UIKit.h>
 #endif
 
 #define LOCTEXT_NAMESPACE "FMODStudio"
@@ -62,15 +63,15 @@ const TCHAR *FMODSystemContextNames[EFMODSystemContext::Max] = {
     TEXT("Auditioning"), TEXT("Runtime"), TEXT("Editor"),
 };
 
-void *F_CALLBACK FMODMemoryAlloc(unsigned int size, FMOD_MEMORY_TYPE type, const char *sourcestr)
+void *F_CALL FMODMemoryAlloc(unsigned int size, FMOD_MEMORY_TYPE type, const char *sourcestr)
 {
     return FMemory::Malloc(size);
 }
-void *F_CALLBACK FMODMemoryRealloc(void *ptr, unsigned int size, FMOD_MEMORY_TYPE type, const char *sourcestr)
+void *F_CALL FMODMemoryRealloc(void *ptr, unsigned int size, FMOD_MEMORY_TYPE type, const char *sourcestr)
 {
     return FMemory::Realloc(ptr, size);
 }
-void F_CALLBACK FMODMemoryFree(void *ptr, FMOD_MEMORY_TYPE type, const char *sourcestr)
+void F_CALL FMODMemoryFree(void *ptr, FMOD_MEMORY_TYPE type, const char *sourcestr)
 {
     FMemory::Free(ptr);
 }
@@ -168,7 +169,6 @@ public:
         , bUseSound(true)
         , bListenerMoved(true)
         , bAllowLiveUpdate(true)
-        , bBanksLoaded(false)
         , LowLevelLibHandle(nullptr)
         , StudioLibHandle(nullptr)
         , bMixerPaused(false)
@@ -177,6 +177,7 @@ public:
         for (int i = 0; i < EFMODSystemContext::Max; ++i)
         {
             StudioSystem[i] = nullptr;
+            bBanksLoaded[i] = false;
         }
     }
 
@@ -187,10 +188,6 @@ public:
 
     void HandleApplicationHasReactivated()
     {
-#if PLATFORM_IOS || PLATFORM_TVOS
-        ActivateAudioSession();
-#endif
-
         AsyncTask(ENamedThreads::GameThread, [&]() { SetSystemPaused(false); });
     }
 
@@ -212,6 +209,9 @@ public:
     void ReloadBanks();
     void LoadEditorBanks();
     void UnloadEditorBanks();
+    bool AreAuditioningBanksLoaded();
+    void LoadAuditioningBanks();
+    void UnloadAuditioningBanks();
 #endif
 
     void CreateStudioSystem(EFMODSystemContext::Type Type);
@@ -273,7 +273,6 @@ public:
 
 #if PLATFORM_IOS || PLATFORM_TVOS
     void InitializeAudioSession();
-    void ActivateAudioSession();
 #endif
 
     /** The studio system handle. */
@@ -325,7 +324,7 @@ public:
     /** True if we allow live update */
     bool bAllowLiveUpdate;
 
-    bool bBanksLoaded;
+    bool bBanksLoaded[EFMODSystemContext::Max];
 
     /** Dynamic library */
     FString BaseLibPath;
@@ -468,7 +467,7 @@ void FFMODStudioModule::StartupModule()
     if (FParse::Param(FCommandLine::Get(), TEXT("nosound")) || FApp::IsBenchmarking() || IsRunningDedicatedServer() || IsRunningCommandlet())
     {
         bUseSound = false;
-        UE_LOG(LogFMOD, Log, TEXT("Running in nosound mode"));
+        UE_LOG(LogFMOD, Log, TEXT("Disabling FMOD Runtime."));
     }
 
     if (FParse::Param(FCommandLine::Get(), TEXT("noliveupdate")))
@@ -481,19 +480,7 @@ void FFMODStudioModule::StartupModule()
         verifyfmod(FMOD::Debug_Initialize(FMOD_DEBUG_LEVEL_WARNING, FMOD_DEBUG_MODE_CALLBACK, FMODLogCallback));
 
         const UFMODSettings &Settings = *GetDefault<UFMODSettings>();
-
         int32 size = Settings.GetMemoryPoolSize();
-
-        if (size == 0)
-        {
-#if defined(FMOD_PLATFORM_HEADER)
-            size = FMODPlatform_MemoryPoolSize();
-#elif PLATFORM_IOS || PLATFORM_TVOS || PLATFORM_ANDROID
-            size = Settings.MemoryPoolSizes.Mobile;
-#else
-            size = Settings.MemoryPoolSizes.Desktop;
-#endif
-        }
 
         if (!GIsEditor && size > 0)
         {
@@ -644,10 +631,15 @@ void FFMODStudioModule::CreateStudioSystem(EFMODSystemContext::Type Type)
         outputType = FMOD_OUTPUTTYPE_WAVWRITER;
         InitData = (void *)WavWriterDestUTF8.Get();
     }
+    else if (Type == EFMODSystemContext::Editor)
+    {
+        outputType = FMOD_OUTPUTTYPE_NOSOUND;
+    }
     else
     {
         outputType = ConvertOutputType(Settings.GetOutputType());
     }
+
     verifyfmod(lowLevelSystem->setOutput(outputType));
 
     int DriverIndex = 0;
@@ -707,25 +699,24 @@ void FFMODStudioModule::CreateStudioSystem(EFMODSystemContext::Type Type)
     advSettings.cbSize = sizeof(FMOD_ADVANCEDSETTINGS);
     advSettings.vol0virtualvol = Settings.Vol0VirtualLevel;
 
-    if (!Settings.SetCodecs(advSettings))
-    {
-#if defined(FMOD_PLATFORM_HEADER)
-        FMODPlatform_SetRealChannelCount(&advSettings);
-#elif PLATFORM_IOS || PLATFORM_TVOS || PLATFORM_ANDROID
-        advSettings.maxFADPCMCodecs = Settings.RealChannelCount;
-#else
-        advSettings.maxVorbisCodecs = Settings.RealChannelCount;
-#endif
-    }
+    TMap<TEnumAsByte<EFMODCodec::Type>, int32> Codecs = Settings.GetCodecs();
+    advSettings.maxXMACodecs    = Codecs.Contains(EFMODCodec::XMA)      ? Codecs[EFMODCodec::XMA]       : 0;
+    advSettings.maxVorbisCodecs = Codecs.Contains(EFMODCodec::VORBIS)   ? Codecs[EFMODCodec::VORBIS]    : 0;
+    advSettings.maxAT9Codecs    = Codecs.Contains(EFMODCodec::AT9)      ? Codecs[EFMODCodec::AT9]       : 0;
+    advSettings.maxFADPCMCodecs = Codecs.Contains(EFMODCodec::FADPCM)   ? Codecs[EFMODCodec::FADPCM]    : 0;
+    advSettings.maxOpusCodecs   = Codecs.Contains(EFMODCodec::OPUS)     ? Codecs[EFMODCodec::OPUS]      : 0;
 
     if (Type == EFMODSystemContext::Runtime)
     {
         advSettings.profilePort = Settings.LiveUpdatePort;
+        advSettings.maxSpatialObjects = 0;
     }
     else if (Type == EFMODSystemContext::Auditioning)
     {
         advSettings.profilePort = Settings.EditorLiveUpdatePort;
+        advSettings.maxSpatialObjects = 8;
     }
+
     advSettings.randomSeed = FMath::Rand();
     verifyfmod(lowLevelSystem->setAdvancedSettings(&advSettings));
 
@@ -740,18 +731,48 @@ void FFMODStudioModule::CreateStudioSystem(EFMODSystemContext::Type Type)
 
     if (!Settings.StudioBankKey.IsEmpty())
     {
-        advStudioSettings.encryptionkey = TCHAR_TO_UTF8(*Settings.StudioBankKey);
+        auto conv = StringCast<UTF8CHAR>(*Settings.StudioBankKey);
+        advStudioSettings.encryptionkey = (const char*)conv.Get();
     }
 
     verifyfmod(StudioSystem[Type]->setAdvancedSettings(&advStudioSettings));
 
+    if (Settings.GetCallbackHandler())
+    {
+        UClass* CallbackClass = Settings.GetCallbackHandler().LoadSynchronous();
+        if (CallbackClass && CallbackClass->ImplementsInterface(UFMODCallbackHandler::StaticClass()))
+        {
+            UObject* CallbackInstance = NewObject<UObject>(GetTransientPackage(), CallbackClass);
+            if (IFMODCallbackHandler* Callback = Cast<IFMODCallbackHandler>(CallbackInstance))
+            {
+                Callback->PreInitialize(StudioSystem[Type]);
+            }
+            else
+            {
+                UE_LOG(LogFMOD, Error, TEXT("CallbackHandler failed cast to IFMODCallbackHandler."));
+            }
+
+        }
+        else
+        {
+            UE_LOG(LogFMOD, Error, TEXT("CallbackHandler does not implement IFMODCallbackHandler."));
+        }
+    }
+    else
+    {
+        UE_LOG(LogFMOD, Log, TEXT("CallbackHandler not set."));
+    }
+
     verifyfmod(StudioSystem[Type]->initialize(Settings.TotalChannelCount, StudioInitFlags, InitFlags, InitData));
 
+#if PLATFORM_IOS || PLATFORM_TVOS || defined(FMOD_DONT_LOAD_LIBRARIES)
+#else
     for (FString PluginName : Settings.PluginFiles)
     {
         if (!PluginName.IsEmpty())
             LoadPlugin(Type, *PluginName);
     }
+#endif
 
     if (Type == EFMODSystemContext::Runtime)
     {
@@ -798,10 +819,18 @@ void FFMODStudioModule::DestroyStudioSystem(EFMODSystemContext::Type Type)
         ClockSinks[Type].Reset();
     }
 
-    UnloadBanks(Type);
-
     if (StudioSystem[Type])
     {
+        int bankCount = 0;
+        StudioSystem[Type]->getBankCount(&bankCount);
+        if (bankCount > 0)
+        {
+            FMOD::Studio::Bus* mBus;
+            StudioSystem[Type]->getBus("bus:/", &mBus);
+            mBus->setMute(true);
+            StudioSystem[Type]->flushCommands();
+        }
+
         verifyfmod(StudioSystem[Type]->release());
         StudioSystem[Type] = nullptr;
     }
@@ -809,22 +838,63 @@ void FFMODStudioModule::DestroyStudioSystem(EFMODSystemContext::Type Type)
 
 void FFMODStudioModule::UnloadBanks(EFMODSystemContext::Type Type)
 {
-    if (StudioSystem[Type])
+#if WITH_EDITOR
+    // Unload all events and banks to remove warning spam when using split banks
+    if (StudioSystem[Type] && bLoadAllSampleData)
     {
         int bankCount;
         verifyfmod(StudioSystem[Type]->getBankCount(&bankCount));
         if (bankCount > 0)
         {
             TArray<FMOD::Studio::Bank*> bankArray;
+            TArray<FMOD::Studio::EventDescription*> eventArray;
+            TArray<FMOD::Studio::EventInstance*> instanceArray;
 
-            bankArray.SetNumUninitialized(bankCount, false);
+            bankArray.SetNumUninitialized(bankCount, EAllowShrinking::No);
             verifyfmod(StudioSystem[Type]->getBankList(bankArray.GetData(), bankCount, &bankCount));
+            for (int i = 0; i < bankCount; i++)
+            {
+                int eventCount;
+                verifyfmod(bankArray[i]->getEventCount(&eventCount));
+                if (eventCount > 0)
+                {
+                    eventArray.SetNumUninitialized(eventCount, EAllowShrinking::No);
+                    verifyfmod(bankArray[i]->getEventList(eventArray.GetData(), eventCount, &eventCount));
+                    for (int j = 0; j < eventCount; j++)
+                    {
+                        int instanceCount;
+                        verifyfmod(eventArray[j]->getInstanceCount(&instanceCount));
+                        if (instanceCount > 0)
+                        {
+                            instanceArray.SetNumUninitialized(instanceCount, EAllowShrinking::No);
+                            verifyfmod(eventArray[j]->getInstanceList(instanceArray.GetData(), instanceCount, &instanceCount));
+                            for (int k = 0; k < instanceCount; k++)
+                            {
+                                verifyfmod(instanceArray[k]->stop(FMOD_STUDIO_STOP_IMMEDIATE));
+                                verifyfmod(instanceArray[k]->release());
+                            }
+                        }
+                    }
+                }
+            }
 
             for (int i = 0; i < bankCount; i++)
             {
-                verifyfmod(bankArray[i]->unload());
+                FMOD_STUDIO_LOADING_STATE state;
+                bankArray[i]->getSampleLoadingState(&state);
+                if (state == FMOD_STUDIO_LOADING_STATE_LOADED)
+                {
+                    verifyfmod(bankArray[i]->unloadSampleData());
+                }
             }
         }
+    }
+#endif
+
+    if (StudioSystem[Type])
+    {
+        verifyfmod(StudioSystem[Type]->unloadAll());
+        bBanksLoaded[Type] = false;
     }
 }
 
@@ -968,7 +1038,7 @@ const FFMODListener &FFMODStudioModule::GetNearestListener(const FVector &Locati
 // Partially copied from FAudioDevice::SetListener
 void FFMODStudioModule::SetListenerPosition(int ListenerIndex, UWorld *World, const FTransform &ListenerTransform, float DeltaSeconds)
 {
-    FMOD::Studio::System *System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime);
+    FMOD::Studio::System *System = StudioSystem[EFMODSystemContext::Runtime];
     if (System && ListenerIndex < MAX_LISTENERS)
     {
         // Expand number of listeners dynamically
@@ -1011,7 +1081,7 @@ void FFMODStudioModule::SetListenerPosition(int ListenerIndex, UWorld *World, co
 
 void FFMODStudioModule::FinishSetListenerPosition(int NumListeners)
 {
-    FMOD::Studio::System *System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime);
+    FMOD::Studio::System *System = StudioSystem[EFMODSystemContext::Runtime];
     if (!System || NumListeners < 1)
     {
         return;
@@ -1139,6 +1209,7 @@ void FFMODStudioModule::SetInPIE(bool bInPIE, bool simulating)
                 AuditioningInstance = nullptr;
             }
             // Also make sure banks are finishing loading so they aren't grabbing file handles.
+            UnloadBanks(EFMODSystemContext::Auditioning);
             StudioSystem[EFMODSystemContext::Auditioning]->flushCommands();
         }
 
@@ -1158,6 +1229,7 @@ void FFMODStudioModule::SetInPIE(bool bInPIE, bool simulating)
     else
     {
         ReverbSnapshots.Reset();
+        UnloadBanks(EFMODSystemContext::Runtime);
         DestroyStudioSystem(EFMODSystemContext::Runtime);
         flags = FMOD_DEBUG_LEVEL_WARNING;
     }
@@ -1302,7 +1374,14 @@ struct NamedBankEntry
 
 bool FFMODStudioModule::AreBanksLoaded()
 {
-    return bBanksLoaded;
+    for (int i = 0; i < EFMODSystemContext::Max; ++i)
+    {
+        if (bBanksLoaded[i])
+        {
+            return true;
+        }
+    }
+    return false;
 }
 
 bool FFMODStudioModule::SetLocale(const FString& LocaleName)
@@ -1490,22 +1569,37 @@ void FFMODStudioModule::LoadBanks(EFMODSystemContext::Type Type)
         }
     }
 
-    bBanksLoaded = true;
+    bBanksLoaded[Type] = true;
 }
 
 #if WITH_EDITOR
 void FFMODStudioModule::ReloadBanks()
 {
     UE_LOG(LogFMOD, Verbose, TEXT("Refreshing auditioning system"));
-
-    StopAuditioningInstance();
-    UnloadBanks(EFMODSystemContext::Auditioning);
-    DestroyStudioSystem(EFMODSystemContext::Editor);
+    bool bReloadAuditioningBanks = 0;
+    bool bReloadEditorBanks = 0;
+    if (bBanksLoaded[EFMODSystemContext::Auditioning])
+    {
+        StopAuditioningInstance();
+        UnloadBanks(EFMODSystemContext::Auditioning);
+        bReloadAuditioningBanks = true;
+    }
+    if (bBanksLoaded[EFMODSystemContext::Editor])
+    {
+        UnloadBanks(EFMODSystemContext::Editor);
+        bReloadEditorBanks = true;
+    }
 
     AssetTable.Load();
 
-    LoadBanks(EFMODSystemContext::Auditioning);
-    CreateStudioSystem(EFMODSystemContext::Editor);
+    if (bReloadAuditioningBanks)
+    {
+        LoadBanks(EFMODSystemContext::Auditioning);
+    }
+    if (bReloadEditorBanks)
+    {
+        LoadBanks(EFMODSystemContext::Editor);
+    }
 }
 
 void FFMODStudioModule::LoadEditorBanks()
@@ -1516,6 +1610,21 @@ void FFMODStudioModule::LoadEditorBanks()
 void FFMODStudioModule::UnloadEditorBanks()
 {
     UnloadBanks(EFMODSystemContext::Editor);
+}
+
+bool FFMODStudioModule::AreAuditioningBanksLoaded()
+{
+    return bBanksLoaded[EFMODSystemContext::Auditioning];
+}
+
+void FFMODStudioModule::LoadAuditioningBanks()
+{
+    LoadBanks(EFMODSystemContext::Auditioning);
+}
+
+void FFMODStudioModule::UnloadAuditioningBanks()
+{
+    UnloadBanks(EFMODSystemContext::Auditioning);
 }
 #endif
 
@@ -1534,6 +1643,13 @@ FMOD::Studio::EventDescription *FFMODStudioModule::GetEventDescription(const UFM
     {
         Context = (bIsInPIE ? EFMODSystemContext::Runtime : EFMODSystemContext::Auditioning);
     }
+    if (Context == EFMODSystemContext::Auditioning)
+    {
+        if (!bBanksLoaded[EFMODSystemContext::Auditioning])
+        {
+            LoadBanks(EFMODSystemContext::Auditioning);
+        }
+    }
     if (StudioSystem[Context] != nullptr && IsValid(Event) && Event->AssetGuid.IsValid())
     {
         FMOD::Studio::ID Guid = FMODUtils::ConvertGuid(Event->AssetGuid);
@@ -1547,6 +1663,10 @@ FMOD::Studio::EventDescription *FFMODStudioModule::GetEventDescription(const UFM
 FMOD::Studio::EventInstance *FFMODStudioModule::CreateAuditioningInstance(const UFMODEvent *Event)
 {
     StopAuditioningInstance();
+    if (!bBanksLoaded[EFMODSystemContext::Auditioning])
+    {
+        LoadBanks(EFMODSystemContext::Auditioning);
+    }
     if (IsValid(Event))
     {
         FMOD::Studio::EventDescription *EventDesc = GetEventDescription(Event, EFMODSystemContext::Auditioning);
@@ -1574,74 +1694,119 @@ void FFMODStudioModule::StopAuditioningInstance()
 }
 
 #if PLATFORM_IOS || PLATFORM_TVOS
+static bool gIsSuspended = false;
+static bool gNeedsReset = false;
+
 void FFMODStudioModule::InitializeAudioSession()
 {
     [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionInterruptionNotification object:nil queue:nil usingBlock:^(NSNotification *notification)
     {
-        switch ([[notification.userInfo valueForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue])
+        AVAudioSessionInterruptionType type = (AVAudioSessionInterruptionType)[[notification.userInfo valueForKey:AVAudioSessionInterruptionTypeKey] unsignedIntegerValue];
+        if (type == AVAudioSessionInterruptionTypeBegan)
         {
-            case AVAudioSessionInterruptionTypeBegan:
+            UE_LOG(LogFMOD, Log, TEXT("Interruption Began"));
+            // Ignore deprecated warnings regarding AVAudioSessionInterruptionReasonAppWasSuspended and
+            // AVAudioSessionInterruptionWasSuspendedKey, we protect usage for the versions where they are available
+            #pragma clang diagnostic push
+            #pragma clang diagnostic ignored "-Wdeprecated-declarations"
+            
+            // If the audio session was deactivated while the app was in the background, the app receives the
+            // notification when relaunched. Identify this reason for interruption and ignore it.
+            if (@available(iOS 16.0, tvOS 14.5, *))
             {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Wdeprecated-declarations"
-#if !PLATFORM_TVOS
-                if (@available(iOS 16.0, *))
-                {
-                    // Interruption notifications with reason 'wasSuspended' not present from iOS 16 onwards.
-                }
-                // Starting in iOS 10, if the system suspended the app process and deactivated the audio session
-                // then we get a delayed interruption notification when the app is re-activated. Just ignore that here.
-                else if (@available(iOS 14.5, *))
-                {
-                    if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionReasonKey] intValue] == AVAudioSessionInterruptionReasonAppWasSuspended)
-                    {
-                        return;
-                    }
-                }
-                else
-#endif
-                if (@available(iOS 10.3, *))
-                {
-                    if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionWasSuspendedKey] boolValue])
-                    {
-                        return;
-                    }
-                }
-#pragma clang diagnostic pop
-
-                SetSystemPaused(true);
-                break;
+                // Delayed suspend-in-background notifications no longer exist, this must be a real interruption
             }
-            case AVAudioSessionInterruptionTypeEnded:
+            #if !PLATFORM_TVOS // tvOS never supported "AVAudioSessionInterruptionReasonAppWasSuspended"
+            else if (@available(iOS 14.5, *))
             {
-                ActivateAudioSession();
-                SetSystemPaused(false);
-                break;
+                if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionReasonKey] intValue] == AVAudioSessionInterruptionReasonAppWasSuspended)
+                {
+                    return; // Ignore delayed suspend-in-background notification
+                }
             }
+            #endif
+            else
+            {
+                if ([[notification.userInfo valueForKey:AVAudioSessionInterruptionWasSuspendedKey] boolValue])
+                {
+                    return; // Ignore delayed suspend-in-background notification
+                }
+            }
+            
+            SetSystemPaused(true);
+            gIsSuspended = true;
+            #pragma clang diagnostic pop
+        }
+        else if (type == AVAudioSessionInterruptionTypeEnded)
+        {
+            UE_LOG(LogFMOD, Log, TEXT("Interruption Ended"));
+            NSError *ActiveError = nil;
+            if (![[AVAudioSession sharedInstance] setActive:TRUE error:&ActiveError])
+            {
+                // Interruption like Siri can prevent session activation, wait for did-become-active notification
+                UE_LOG(LogFMOD, Error, TEXT("Failed to set audio session to active = %d [Error = %s]"), TRUE, *FString([ActiveError description]));
+                return;
+            }
+            
+            SetSystemPaused(false);
+            gIsSuspended = false;
         }
     }];
 
     [[NSNotificationCenter defaultCenter] addObserverForName:UIApplicationDidBecomeActiveNotification object:nil queue:nil usingBlock:^(NSNotification *notification)
     {
-    #if PLATFORM_TVOS
-        SetSystemPaused(true);
-    #endif
-        ActivateAudioSession();
-        SetSystemPaused(false);
+        // If the Media Services were reset while we were in the background we need to reset
+        // To reset we need to suspend so that we can resume.
+        if (gNeedsReset)
+        {
+            SetSystemPaused(true);
+            gIsSuspended = true;
+        }
+
+        NSError *ActiveError = nil;
+        if (![[AVAudioSession sharedInstance] setActive:TRUE error:&ActiveError])
+        {
+            if ([ActiveError code] == AVAudioSessionErrorCodeCannotStartPlaying)
+            {
+                // Interruption like Screen Time can prevent session activation, but will not trigger an interruption-ended notification.
+                // There is no other callback or trigger to hook into after this point, we are not in the background and there is no other audio playing.
+                // Our only option is to have a sleep loop until the Audio Session can be activated again.
+                while (![[AVAudioSession sharedInstance] setActive:TRUE error:nil])
+                {
+                    FPlatformProcess::Sleep(0.02f);
+                }
+            }
+            else
+            {
+                // Interruption like Siri can prevent session activation, wait for interruption-ended notification.
+                UE_LOG(LogFMOD, Warning, TEXT("UIApplicationDidBecomeActiveNotification: Failed to set audio session to active = %d [Error = %s]"), TRUE, *FString([ActiveError description]));
+                return;
+            }
+        }
+
+        // It's possible the system missed sending us an interruption end, so recover here
+        if (gIsSuspended)
+        {
+            SetSystemPaused(false);
+            gNeedsReset = false;
+            gIsSuspended = false;
+        }
     }];
-
-    ActivateAudioSession();
-}
-
-void FFMODStudioModule::ActivateAudioSession()
-{
-    NSError* ActiveError = nil;
-    [[AVAudioSession sharedInstance] setActive:TRUE error:&ActiveError];
-
-    if (ActiveError)
+    
+    [[NSNotificationCenter defaultCenter] addObserverForName:AVAudioSessionMediaServicesWereResetNotification object:nil queue:nil usingBlock:^(NSNotification *notification)
     {
-        UE_LOG(LogFMOD, Error, TEXT("Failed to set audio session to active = %d [Error = %s]"), TRUE, *FString([ActiveError description]));
-    }
+        if ([UIApplication sharedApplication].applicationState == UIApplicationStateBackground || gIsSuspended)
+        {
+            // Received the reset notification while in the background, need to reset the AudioUnit when we come back to foreground.
+            gNeedsReset = true;
+        }
+        else
+        {
+            // In the foregound but something chopped the media services, need to do a reset.
+            SetSystemPaused(true);
+            SetSystemPaused(false);
+        }
+    }];
 }
 #endif
 

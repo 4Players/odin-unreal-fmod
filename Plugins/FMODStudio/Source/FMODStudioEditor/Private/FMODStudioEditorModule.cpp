@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #include "FMODStudioEditorModule.h"
 #include "FMODStudioModule.h"
@@ -282,7 +282,7 @@ IMPLEMENT_MODULE(FFMODStudioEditorModule, FMODStudioEditor)
 
 void FFMODStudioEditorModule::StartupModule()
 {
-    FCoreDelegates::OnPostEngineInit.AddRaw(this, &FFMODStudioEditorModule::OnPostEngineInit);
+    FCoreDelegates::GetOnPostEngineInit().AddRaw(this, &FFMODStudioEditorModule::OnPostEngineInit);
 }
 
 void FFMODStudioEditorModule::OnPostEngineInit()
@@ -452,9 +452,9 @@ void FFMODStudioEditorModule::AddFileMenuExtension(FMenuBuilder &MenuBuilder)
 
 unsigned int GetDLLVersion()
 {
-    // Just grab it from the audition context which is always valid
+    // Just grab it from the editor context which is always valid
     unsigned int DLLVersion = 0;
-    FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Auditioning);
+    FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Editor);
     if (StudioSystem)
     {
         FMOD::System *LowLevelSystem = nullptr;
@@ -682,55 +682,33 @@ void FFMODStudioEditorModule::ValidateFMOD()
         {
             StudioPathString = TEXT("");
         }
-
         FString CanonicalBankPath = FullBankPath;
+        FPaths::MakePathRelativeTo(CanonicalBankPath, *StudioProjectPath);
         FPaths::CollapseRelativeDirectories(CanonicalBankPath);
         FPaths::NormalizeDirectoryName(CanonicalBankPath);
         FPaths::RemoveDuplicateSlashes(CanonicalBankPath);
-        FPaths::NormalizeDirectoryName(CanonicalBankPath);
+
         FString CanonicalStudioPath = StudioPathString;
-
-        if (FPaths::IsRelative(CanonicalStudioPath) && !StudioProjectDir.IsEmpty() && !StudioPathString.IsEmpty())
-        {
-            CanonicalStudioPath = FPaths::Combine(*StudioProjectDir, *CanonicalStudioPath);
-        }
-
         FPaths::CollapseRelativeDirectories(CanonicalStudioPath);
         FPaths::NormalizeDirectoryName(CanonicalStudioPath);
         FPaths::RemoveDuplicateSlashes(CanonicalStudioPath);
-        FPaths::NormalizeDirectoryName(CanonicalStudioPath);
 
         if (!FPaths::IsSamePath(CanonicalBankPath, CanonicalStudioPath))
         {
-            FString BankPathToSet = FullBankPath;
-
-            // Extra logic - if we have put the studio project inside the game project, then make it relative
-            if (!StudioProjectDir.IsEmpty())
-            {
-                FString GameBaseDir = FPaths::ConvertRelativePathToFull(FPaths::ProjectDir());
-                FString BankPathFromGameProject = FullBankPath;
-                FString StudioProjectFromGameProject = StudioProjectDir;
-                if (FPaths::MakePathRelativeTo(BankPathFromGameProject, *GameBaseDir) && !BankPathFromGameProject.Contains(TEXT("..")) &&
-                    FPaths::MakePathRelativeTo(StudioProjectFromGameProject, *GameBaseDir) && !StudioProjectFromGameProject.Contains(TEXT("..")))
-                {
-                    FPaths::MakePathRelativeTo(BankPathToSet, *(StudioProjectDir + TEXT("/")));
-                }
-            }
-
             ProblemsFound++;
 
             FText AskMessage = FText::Format(LOCTEXT("SetStudioBuildStudio_Ask",
                                                  "FMOD Studio build path should be set up.\n\nCurrent Studio build path: {0}\nNew build path: "
                                                  "{1}\n\nDo you want to fix up the project now?"),
-                FText::FromString(StudioPathString), FText::FromString(BankPathToSet));
+                FText::FromString(StudioPathString), FText::FromString(CanonicalBankPath));
 
             if (EAppReturnType::Yes == FMessageDialog::Open(EAppMsgType::YesNo, AskMessage))
             {
                 FString Result;
-                StudioLink.Execute(*FString::Printf(TEXT("studio.project.workspace.builtBanksOutputDirectory = \"%s\";"), *BankPathToSet), Result);
+                StudioLink.Execute(*FString::Printf(TEXT("studio.project.workspace.builtBanksOutputDirectory = \"%s\";"), *CanonicalBankPath), Result);
                 StudioLink.Execute(TEXT("studio.project.workspace.builtBanksOutputDirectory"), Result);
 
-                if (Result != BankPathToSet)
+                if (Result != CanonicalBankPath)
                 {
                     FMessageDialog::Open(EAppMsgType::Ok,
                         LOCTEXT("SetStudioBuildStudio_Save",
@@ -738,7 +716,7 @@ void FFMODStudioEditorModule::ValidateFMOD()
                 }
 
                 FMessageDialog::Open(
-                    EAppMsgType::Ok, LOCTEXT("SetStudioBuildStudio_Save", "Please go to FMOD Studio, save your project and build banks."));
+                    EAppMsgType::Ok, LOCTEXT("SetStudioBuildStudio_Save", "Saving your FMOD Studio Project."));
                 // Just try to do it again anyway
                 StudioLink.Execute(TEXT("studio.project.save()"), Result);
                 StudioLink.Execute(TEXT("studio.project.build()"), Result);
@@ -838,10 +816,10 @@ void FFMODStudioEditorModule::ValidateFMOD()
     // Look for banks that may have failed to load
     if (bAnyBankFiles)
     {
-        FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Auditioning);
+        FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Editor);
         int BankCount = 0;
         StudioSystem->getBankCount(&BankCount);
-        TArray<FString> FailedBanks = IFMODStudioModule::Get().GetFailedBankLoads(EFMODSystemContext::Auditioning);
+        TArray<FString> FailedBanks = IFMODStudioModule::Get().GetFailedBankLoads(EFMODSystemContext::Editor);
 
         if (BankCount == 0 || FailedBanks.Num() != 0)
         {
@@ -1077,8 +1055,8 @@ bool FFMODStudioEditorModule::Tick(float DeltaTime)
 
     BankUpdateNotifier.Update(DeltaTime);
 
-    // Update listener position for Editor sound system
-    FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Editor);
+    // Update listener position for Auditioning sound system
+    FMOD::Studio::System *StudioSystem = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Auditioning);
     if (StudioSystem)
     {
         if (GCurrentLevelEditingViewportClient)
@@ -1121,7 +1099,7 @@ void FFMODStudioEditorModule::EndPIE(bool simulating)
 
 void FFMODStudioEditorModule::PausePIE(bool simulating)
 {
-    UE_LOG(LogFMOD, Verbose, TEXT("FFMODStudioEditorModule PausePIE%d"));
+    UE_LOG(LogFMOD, Verbose, TEXT("FFMODStudioEditorModule PausePIE: %d"), simulating);
     IFMODStudioModule::Get().SetSystemPaused(true);
 }
 
@@ -1152,7 +1130,7 @@ void FFMODStudioEditorModule::ViewportDraw(UCanvas *Canvas, APlayerController *)
         UWorld *World = GCurrentLevelEditingViewportClient->GetWorld();
         const FVector &ViewLocation = GCurrentLevelEditingViewportClient->GetViewLocation();
 
-        FMatrix CameraToWorld = View->ViewMatrices.GetViewMatrix().InverseFast();
+        FMatrix CameraToWorld = View->ViewMatrices.GetWorldToView().InverseFast();
         FVector ProjUp = CameraToWorld.TransformVector(FVector(0, 1000, 0));
         FVector ProjRight = CameraToWorld.TransformVector(FVector(1000, 0, 0));
 

@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #include "FMODBlueprintStatics.h"
 #include "FMODAudioComponent.h"
@@ -11,7 +11,6 @@
 #include "FMODVCA.h"
 #include "fmod_studio.hpp"
 #include "fmod_errors.h"
-#include "FMODStudioPrivatePCH.h"
 
 /////////////////////////////////////////////////////
 // UFMODBlueprintStatics
@@ -259,10 +258,10 @@ TArray<FFMODEventInstance> UFMODBlueprintStatics::FindEventInstances(UObject *Wo
             if (Capacity > 0)
             {
                 TArray<FMOD::Studio::EventInstance *> InstancePointers;
-                InstancePointers.SetNum(Capacity, true);
+                InstancePointers.SetNum(Capacity, EAllowShrinking::Yes);
                 int Count = 0;
                 EventDesc->getInstanceList(InstancePointers.GetData(), Capacity, &Count);
-                Instances.SetNum(Count, true);
+                Instances.SetNum(Count, EAllowShrinking::Yes);
                 for (int i = 0; i < Count; ++i)
                 {
                     Instances[i].Instance = InstancePointers[i];
@@ -482,7 +481,7 @@ void UFMODBlueprintStatics::EventInstanceSetProperty(FFMODEventInstance EventIns
 
         if (Result != FMOD_OK)
         {
-            UE_LOG(LogFMOD, Warning, TEXT("Failed to set event instance property type %d to value %f (%s)"), (int)Property, Value,
+            UE_LOG(LogFMOD, Warning, TEXT("Failed to set event instance property type %d to value %f (%hs)"), (int)Property, Value,
                 FMOD_ErrorString(Result));
         }
     }

@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2024-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2023-2026.
 
 #include "FMODAudioLinkSettings.h"
 #include "FMODAudioLinkFactory.h"
@@ -132,9 +132,10 @@ int32 UFMODAudioLinkSettings::GetReceivingBufferSizeInFrames() const
             if (CoreSystem)
             {
                 unsigned int bufferLength = 0;
-                CoreSystem->getDSPBufferSize(&bufferLength, 0);
+                int numBuffers = 0;
+                CoreSystem->getDSPBufferSize(&bufferLength, &numBuffers);
 
-                return bufferLength;
+                return bufferLength * numBuffers;
             }
         }
     }

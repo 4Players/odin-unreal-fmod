@@ -1,4 +1,4 @@
-// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2024.
+// Copyright (c), Firelight Technologies Pty, Ltd. 2012-2026.
 
 #pragma once
 
@@ -6,6 +6,7 @@
 #include "Engine/EngineTypes.h"
 #include "GenericPlatform/GenericPlatform.h"
 #include "fmod_common.h"
+#include "FMODCallbackHandler.h"
 #include "FMODSettings.generated.h"
 
 class Paths;
@@ -87,7 +88,8 @@ namespace EFMODPlatforms
         Switch,
         XboxOne,
         XSX,
-        Editor
+        Editor,
+        Reserved1,
     };
 }
 
@@ -103,34 +105,6 @@ namespace EFMODCodec
         AT9,
     };
 }
-
-USTRUCT()
-struct FCustomPoolSizes
-{
-    GENERATED_USTRUCT_BODY()
-    /** Default = 0 (Disabled) units in bytes*/
-    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
-    int32 Desktop;
-    /** Default = 0 (Disabled) units in bytes*/
-    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
-    int32 Mobile;
-    /** Default = 0 (Disabled) units in bytes*/
-    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
-    int32 PS4;
-    /** Default = 0 (Disabled) units in bytes*/
-    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
-    int32 Switch;
-    /** Default = 0 (Disabled) units in bytes*/
-    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
-    int32 XboxOne;
-    FCustomPoolSizes()
-        : Desktop(0)
-        , Mobile(0)
-        , PS4(0)
-        , Switch(0)
-        , XboxOne(0)
-    {}
-};
 
 USTRUCT()
 struct FFMODPlatformSettings
@@ -159,18 +133,25 @@ struct FFMODPlatformSettings
      * Use specified memory pool size, units in bytes. Disabled by default.
      * FMOD may become unstable if the limit is exceeded!
      */
-    UPROPERTY(config, EditAnywhere, Category = PlatformSettings, meta = (ClampMin = "0"))
+    UPROPERTY(config, EditAnywhere, Category = PlatformSettings, meta = (ClampMin = "0", DisplayName = "Memory Pool Size"))
     int32 CustomPoolSize;
     /* Codecs
     */
     UPROPERTY(config, EditAnywhere, Category = PlatformSettings, meta = (ClampMin = "0"))
     TMap<TEnumAsByte<EFMODCodec::Type>, int32> Codecs;
+    /**
+     * Callback handler implementing IFMODCallbackHandler for calling into system at specific points in the integration's lifecycle.
+     */
+    UPROPERTY(config, EditAnywhere, Category = Advanced, meta = (MustImplement = "/Script/FMODStudio.FMODCallbackHandler"))
+    TSoftClassPtr<UObject> CallbackHandler;
+
     FFMODPlatformSettings()
         : RealChannelCount(64)
         , SampleRate(0)
         , SpeakerMode(EFMODSpeakerMode::Surround_5_1)
         , OutputType(EFMODOutput::TYPE_AUTODETECT)
         , CustomPoolSize(0)
+        , CallbackHandler(0)
     {}
 };
 
@@ -193,6 +174,7 @@ struct FFMODProjectLocale
     */
     UPROPERTY(config, EditAnywhere, Category = Localization)
     bool bDefault;
+
     FFMODProjectLocale()
         : bDefault(false)
     {}
@@ -330,8 +312,20 @@ public:
      * Use specified memory pool size for platform, units in bytes. Disabled by default.
      * FMOD may become unstable if the limit is exceeded!
      */
-    UPROPERTY(config, EditAnywhere, Category = InitSettings)
-    FCustomPoolSizes MemoryPoolSizes;
+    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
+    int32 MemoryPoolSize;
+
+    /**
+     * Codecs
+    */
+    UPROPERTY(config, EditAnywhere, Category = InitSettings, meta = (ClampMin = "0"))
+    TMap<TEnumAsByte<EFMODCodec::Type>, int32> Codecs;
+
+    /**
+     * Callback handler implementing IFMODCallbackHandler for calling into system at specific points in the integration's lifecycle.
+     */
+    UPROPERTY(config, EditAnywhere, Category = Advanced, meta = (MustImplement = "/Script/FMODStudio.FMODCallbackHandler"))
+    TSoftClassPtr<UObject> CallbackHandler;
 
     /**
      * Live update port to use, or 0 for default.
@@ -397,39 +391,39 @@ public:
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     FString SkipLoadBankName;
 
-    /*
-    * Specify the key for loading sounds from encrypted banks.
-    */
+    /**
+     * Specify the key for loading sounds from encrypted banks.
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced, meta = (DisplayName = "Encryption Key"))
     FString StudioBankKey;
 
     /**
-    * Force wav writer output, for debugging only.  Setting this will prevent normal sound output!
-    */
+     * Force wav writer output, for debugging only.  Setting this will prevent normal sound output!
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     FString WavWriterPath;
 
-    /*
-    * Specify the logging level to use in a debug/development build.
-    */
+    /**
+     * Specify the logging level to use in a debug/development build.
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     TEnumAsByte<EFMODLogging> LoggingLevel;
 
     /**
-    * Name of the parameter used in Studio to control Occlusion effects.
-    */
+     * Name of the parameter used in Studio to control Occlusion effects.
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     FString OcclusionParameter;
 
     /**
-    * Name of the parameter used in Studio to control Ambient volume.
-    */
+     * Name of the parameter used in Studio to control Ambient volume.
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     FString AmbientVolumeParameter;
 
     /**
-    * Name of the parameter used in Studio to control Ambient LPF effects.
-    */
+     * Name of the parameter used in Studio to control Ambient LPF effects.
+     */
     UPROPERTY(config, EditAnywhere, Category = Advanced)
     FString AmbientLPFParameter;
 
@@ -480,7 +474,10 @@ private:
     int32 GetRealChannelCount() const;
 
     /** Set the maximum codecs for the current platform. */
-    bool SetCodecs(FMOD_ADVANCEDSETTINGS& advSettings) const;
+    TMap<TEnumAsByte<EFMODCodec::Type>, int32> GetCodecs() const;
+
+    /** Get the callback handler for the current platform. */
+    TSoftClassPtr<UObject> GetCallbackHandler() const;
 
     /** List of generated folder names that contain FMOD uassets. */
     TArray<FString> GeneratedFolders = {
