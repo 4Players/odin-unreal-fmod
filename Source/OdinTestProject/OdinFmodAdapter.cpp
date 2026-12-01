@@ -9,6 +9,16 @@
 #include "OdinAudio/OdinSoundGenerator.h"
 #include <Kismet/KismetMathLibrary.h>
 
+void UOdinFmodAdapter::EnsureSoundGenerator()
+{
+	// Only ever called on the game thread before the channel exists, or when the generator already exists,
+	// so the FMOD mixer thread never sees this pointer change.
+	if (!SoundGenerator)
+	{
+		SoundGenerator = MakeShared<FOdinSoundGenerator, ESPMode::ThreadSafe>();
+	}
+}
+
 void UOdinFmodAdapter::AssignOdinDecoder(UOdinDecoder* Decoder)
 {
 	if (nullptr == Decoder)
@@ -17,17 +27,33 @@ void UOdinFmodAdapter::AssignOdinDecoder(UOdinDecoder* Decoder)
 		return;
 	}
 
-	this->SoundGenerator = MakeShared<FOdinSoundGenerator, ESPMode::ThreadSafe>();
+	EnsureSoundGenerator();
 	this->PlaybackDecoder = Decoder;
 
+	DecoderChannels = Decoder->bStereo ? 2 : 1;
 	SoundGenerator->SetOdinDecoder(Decoder);
 	bLoggedMissingDecoder.Store(false);
+	bHasDecoder = true;
 
 	const bool bHandleValid = Decoder->GetHandle().IsValid();
 	UE_LOG(LogTemp, Warning,
 		TEXT("OdinFmodAdapter[%s]: decoder assigned (Decoder=%s, HandleValid=%s, SampleRate=%d, Channels=%d, NetMode=%d)"),
 		*GetPathName(), *Decoder->GetPathName(), bHandleValid ? TEXT("true") : TEXT("false"),
 		Decoder->SampleRate, Decoder->bStereo ? 2 : 1, GetWorld() ? static_cast<int32>(GetWorld()->GetNetMode()) : -1);
+
+	// The DSP runs at the FMOD mixer rate and does no resampling.
+	if (FMOD::Studio::System* System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime))
+	{
+		FMOD::System* CoreSystem = nullptr;
+		int MixerRate = 0;
+		if (System->getCoreSystem(&CoreSystem) == FMOD_OK && CoreSystem->getSoftwareFormat(&MixerRate, nullptr, nullptr) == FMOD_OK
+			&& MixerRate != Decoder->SampleRate)
+		{
+			UE_LOG(LogTemp, Error,
+				TEXT("OdinFmodAdapter[%s]: decoder sample rate %d differs from the FMOD mixer rate %d. Voice will play at the wrong pitch; create the decoder with %d."),
+				*GetPathName(), Decoder->SampleRate, MixerRate, MixerRate);
+		}
+	}
 }
 
 void UOdinFmodAdapter::SetAttenuation(EFmodDspPan3dRolloffType InRolloffType, float InMinimumDistance, float InMaximumDistance, EFmodDspPan3dExtentMode InExtentMode, float InSoundSize, float InMinimumExtent, float InOutputGain)
@@ -40,7 +66,7 @@ void UOdinFmodAdapter::SetAttenuation(EFmodDspPan3dRolloffType InRolloffType, fl
 	this->MinimumExtent = InMinimumExtent;
 	this->OutputGain = InOutputGain;
 
-	UpdateAttenSettings();
+	UpdateAttenuationSettings();
 
 	Update3DPosition();
 }
@@ -60,6 +86,8 @@ FMOD_RESULT UOdinFmodAdapter::OdinDSPReadCallback(FMOD_DSP_STATE* dsp_state, flo
 
 void UOdinFmodAdapter::Update3DPosition()
 {
+	if (!Channel || !dsp_pan) return;
+
 	FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI attrs = { 0 };
 
 	FMOD_3D_ATTRIBUTES relattr = { 0 };
@@ -77,58 +105,58 @@ void UOdinFmodAdapter::Update3DPosition()
 	TObjectPtr<APlayerController> controller = player->PlayerController;
 	if (controller == nullptr) return;
 
-	AActor* listener = controller->GetPawn();
-	if (listener == nullptr) return;
+	// Same listener the FMOD plugin uses for all other FMOD sounds (usually the camera).
+	FVector ListenerLocation, ListenerFront, ListenerRight;
+	controller->GetAudioListenerPosition(ListenerLocation, ListenerFront, ListenerRight);
+	const FVector ListenerUp = FVector::CrossProduct(ListenerFront, ListenerRight);
+	const FVector ListenerVelocity = controller->GetPawn() ? controller->GetPawn()->GetVelocity() : FVector::ZeroVector;
 
-	relattr.position = ConvertUnrealToFmodVector(this->GetComponentLocation() - listener->GetActorLocation(), 0.01f);
-	relattr.velocity = ConvertUnrealToFmodVector(this->GetComponentVelocity() - listener->GetVelocity(), 0.01f);
-	relattr.forward = ConvertUnrealToFmodVector(UKismetMathLibrary::GetForwardVector(this->GetComponentRotation()));
-	relattr.up = ConvertUnrealToFmodVector(UKismetMathLibrary::GetUpVector(this->GetComponentRotation()));
+	// The relative attributes are expressed in the listener's own coordinate frame, so panning follows listener rotation.
+	auto ToListenerSpace = [&](const FVector& V)
+	{
+		return FVector(FVector::DotProduct(V, ListenerFront), FVector::DotProduct(V, ListenerRight), FVector::DotProduct(V, ListenerUp));
+	};
+
+	const FVector SourceForward = UKismetMathLibrary::GetForwardVector(this->GetComponentRotation());
+	const FVector SourceUp = UKismetMathLibrary::GetUpVector(this->GetComponentRotation());
+
+	relattr.position = ConvertUnrealToFmodVector(ToListenerSpace(this->GetComponentLocation() - ListenerLocation), 0.01f);
+	relattr.velocity = ConvertUnrealToFmodVector(ToListenerSpace(this->GetComponentVelocity() - ListenerVelocity), 0.01f);
+	relattr.forward = ConvertUnrealToFmodVector(ToListenerSpace(SourceForward));
+	relattr.up = ConvertUnrealToFmodVector(ToListenerSpace(SourceUp));
 
 	absattr.position = ConvertUnrealToFmodVector(this->GetComponentLocation(), 0.01f);
 	absattr.velocity = ConvertUnrealToFmodVector(this->GetComponentVelocity(), 0.01f);
-	absattr.forward = ConvertUnrealToFmodVector(UKismetMathLibrary::GetForwardVector(this->GetComponentRotation()));
-	absattr.up = ConvertUnrealToFmodVector(UKismetMathLibrary::GetUpVector(this->GetComponentRotation()));
+	absattr.forward = ConvertUnrealToFmodVector(SourceForward);
+	absattr.up = ConvertUnrealToFmodVector(SourceUp);
 
 	attrs.relative[0] = relattr;
 	attrs.numlisteners = 1;
 	attrs.absolute = absattr;
 
 	dsp_pan->setParameterData(FMOD_DSP_PAN_3D_POSITION, &attrs, sizeof(FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI));
-
-	group->set3DAttributes(&absattr.position, &absattr.velocity);
-
-	FMOD::Studio::System* System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime);
-	FMOD::System* CoreSystem = nullptr;
-	System->getCoreSystem(&CoreSystem);
-
-	FMOD_VECTOR pos = ConvertUnrealToFmodVector(listener->GetActorLocation(), 0.01f);
-	FMOD_VECTOR vel = ConvertUnrealToFmodVector(listener->GetVelocity(), 0.01f);
-	FMOD_VECTOR forward = ConvertUnrealToFmodVector(listener->GetActorForwardVector());
-	FMOD_VECTOR up = ConvertUnrealToFmodVector(listener->GetActorUpVector());
-
-	CoreSystem->set3DListenerAttributes(0, &pos, &vel, &forward, &up);
-	CoreSystem->update();
 }
 
-void UOdinFmodAdapter::UpdateAttenSettings()
+void UOdinFmodAdapter::UpdateAttenuationSettings()
 {
-	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_ROLLOFF, (int)RolloffType);
+	if (!dsp_pan) return;
+
+	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_ROLLOFF, static_cast<int>(RolloffType));
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_MIN_DISTANCE, MinimumDistance);
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_MAX_DISTANCE, MaximumDistance);
-	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_EXTENT_MODE, (int)ExtentMode);
+	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_EXTENT_MODE, static_cast<int>(ExtentMode));
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_SOUND_SIZE, SoundSize);
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_MIN_EXTENT, MinimumExtent);
 }
 
 FMOD_VECTOR UOdinFmodAdapter::ConvertUnrealToFmodVector(FVector in, float scale)
 {
-	auto out = FMOD_VECTOR();
-	out.x = in.Y * scale;
-	out.y = in.Z * scale;
-	out.z = in.X * scale;
+	auto Out = FMOD_VECTOR();
+	Out.x = in.Y * scale;
+	Out.y = in.Z * scale;
+	Out.z = in.X * scale;
 
-	return out;
+	return Out;
 }
 
 void UOdinFmodAdapter::BeginPlay()
@@ -139,64 +167,131 @@ void UOdinFmodAdapter::BeginPlay()
 		GetWorld() ? static_cast<int32>(GetWorld()->GetNetMode()) : -1);
 
 	FMOD::Studio::System* System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime);
+	if (!System)
+	{
+		UE_LOG(LogTemp, Error, TEXT("OdinFmodAdapter[%s]: no FMOD Studio runtime system"), *GetPathName());
+		return;
+	}
 	FMOD::System* CoreSystem = nullptr;
 	System->getCoreSystem(&CoreSystem);
 
-	FMOD_DSP_READ_CALLBACK mReadCallback = OdinDSPReadCallback;
+#if WITH_EDITOR
+	IFMODStudioModule::Get().PreEndPIEEvent().AddUObject(this, &UOdinFmodAdapter::ReleaseFmodResources);
+#endif
+
+	// Must exist before the channel starts, so the mixer thread never sees it being created.
+	EnsureSoundGenerator();
 
 	FMOD_DSP_DESCRIPTION desc = { 0 };
-	desc.read = mReadCallback;
+	desc.read = OdinDSPReadCallback;
 	desc.userdata = this;
 	desc.numoutputbuffers = 1;
 	desc.pluginsdkversion = FMOD_PLUGIN_SDK_VERSION;
 
-	FMOD_RESULT res = CoreSystem->createDSP(&desc, &mOdinDSP);
-
-	if (res == FMOD_RESULT::FMOD_OK)
+	if (CoreSystem->createDSP(&desc, &mOdinDSP) != FMOD_OK)
 	{
-		CoreSystem->getMasterChannelGroup(&group);
+		UE_LOG(LogTemp, Error, TEXT("OdinFmodAdapter[%s]: failed to create Odin DSP"), *GetPathName());
+		mOdinDSP = nullptr;
+		return;
+	}
 
-		if (group->addDSP(0, mOdinDSP) == FMOD_RESULT::FMOD_OK)
+	// Route the voice into its Studio bus so designers can mix and add effects to it in FMOD Studio.
+	FMOD::ChannelGroup* OutputGroup = nullptr;
+	if (!VoiceBusPath.IsEmpty())
+	{
+		if (System->getBus(TCHAR_TO_UTF8(*VoiceBusPath), &VoiceBus) == FMOD_OK && VoiceBus->lockChannelGroup() == FMOD_OK)
 		{
-			UE_LOG(LogTemp, Warning, TEXT("Added Odin DSP to channel group"));
+			// The bus's channel group is created asynchronously; flush so it exists now.
+			System->flushCommands();
+			if (VoiceBus->getChannelGroup(&OutputGroup) != FMOD_OK)
+			{
+				OutputGroup = nullptr;
+			}
+		}
+		else
+		{
+			VoiceBus = nullptr;
+		}
+
+		if (!OutputGroup)
+		{
+			UE_LOG(LogTemp, Warning, TEXT("OdinFmodAdapter[%s]: FMOD bus '%s' not found, routing voice to the master bus"),
+				*GetPathName(), *VoiceBusPath);
+		}
+	}
+	if (!OutputGroup)
+	{
+		CoreSystem->getMasterChannelGroup(&OutputGroup);
+	}
+
+	// Each peer plays on its own channel, mixed in alongside all other FMOD audio. Start paused until it's set up.
+	if (CoreSystem->playDSP(mOdinDSP, OutputGroup, true, &Channel) != FMOD_OK)
+	{
+		UE_LOG(LogTemp, Error, TEXT("OdinFmodAdapter[%s]: failed to play Odin DSP"), *GetPathName());
+		Channel = nullptr;
+		return;
+	}
+
+	// Highest priority, so game sounds can't steal the voice channel.
+	Channel->setPriority(0);
+
+	if (bSpatialize && CoreSystem->createDSPByType(FMOD_DSP_TYPE_PAN, &dsp_pan) == FMOD_OK)
+	{
+		if (Channel->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_pan) == FMOD_OK)
+		{
+			// Set Pan Output to Stereo
+			dsp_pan->setParameterInt(FMOD_DSP_PAN_MODE, (int)FMOD_DSP_PAN_MODE_SURROUND);
+
+			// Set Pan Mode to full 3D Positional
+			dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_PAN_BLEND, 1.0f);
+
+			UpdateAttenuationSettings();
+			Update3DPosition();
+		}
+		else
+		{
+			UE_LOG(LogTemp, Error, TEXT("OdinFmodAdapter[%s]: failed to add pan DSP, voice plays non-positional"), *GetPathName());
+			dsp_pan->release();
+			dsp_pan = nullptr;
 		}
 	}
 
-	FMOD_RESULT result = CoreSystem->createDSPByType(FMOD_DSP_TYPE_PAN, &dsp_pan);
-
-	
-
-	if (result == FMOD_RESULT::FMOD_OK)
-	{
-		CoreSystem->getMasterChannelGroup(&group);
-
-		if (group->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_pan) == FMOD_RESULT::FMOD_OK)
-		{
-			UE_LOG(LogTemp, Warning, TEXT("Added Object Spatializer DSP to channel group"));
-
-			group->setMode(FMOD_3D | FMOD_3D_WORLDRELATIVE | FMOD_3D_LINEARROLLOFF);
-		}
-	}
-
-	// Set Pan Output to Stereo
-	dsp_pan->setParameterInt(FMOD_DSP_PAN_MODE, (int)FMOD_DSP_PAN_MODE_SURROUND);
-
-	// Set Pan Mode to full 3D Positional
-	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_PAN_BLEND, 1.0f);
-
-	UpdateAttenSettings();
-	Update3DPosition();
+	Channel->setPaused(false);
 }
 
-void UOdinFmodAdapter::DestroyComponent(bool bPromoteChildren)
+void UOdinFmodAdapter::ReleaseFmodResources()
 {
-	auto result2 = group->removeDSP(dsp_pan);
-	auto result4 = group->removeDSP(mOdinDSP);
+	if (Channel)
+	{
+		Channel->stop();
+		Channel = nullptr;
+	}
+	if (dsp_pan)
+	{
+		dsp_pan->release();
+		dsp_pan = nullptr;
+	}
+	if (mOdinDSP)
+	{
+		// release() synchronizes with the mixer, so the read callback won't run on this object afterwards.
+		mOdinDSP->release();
+		mOdinDSP = nullptr;
+	}
+	if (VoiceBus)
+	{
+		VoiceBus->unlockChannelGroup();
+		VoiceBus = nullptr;
+	}
+}
 
-	dsp_pan->release();
-	mOdinDSP->release();
+void UOdinFmodAdapter::EndPlay(const EEndPlayReason::Type EndPlayReason)
+{
+#if WITH_EDITOR
+	IFMODStudioModule::Get().PreEndPIEEvent().RemoveAll(this);
+#endif
+	ReleaseFmodResources();
 
-	Super::DestroyComponent(bPromoteChildren);
+	Super::EndPlay(EndPlayReason);
 }
 
 UOdinFmodAdapter::UOdinFmodAdapter()
@@ -209,6 +304,12 @@ void UOdinFmodAdapter::TickComponent(float DeltaTime, ELevelTick TickType, FActo
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
 	Update3DPosition();
+
+	// Keeps the decoder drained if FMOD stops pulling the channel (virtualized or paused). No-op otherwise.
+	if (SoundGenerator && bHasDecoder)
+	{
+		SoundGenerator->CatchUpToRealTime();
+	}
 }
 
 FMOD_RESULT UOdinFmodAdapter::dspreadcallback(FMOD_DSP_STATE* dsp_state, float* data, unsigned int datalen, int inchannels)
@@ -216,28 +317,42 @@ FMOD_RESULT UOdinFmodAdapter::dspreadcallback(FMOD_DSP_STATE* dsp_state, float* 
 	if (!data)
 		return FMOD_ERR_INVALID_PARAM;
 
-	if (!SoundGenerator || !PlaybackDecoder)
+	// Runs on the FMOD mixer thread: no UObject access here.
+	if (!SoundGenerator || !bHasDecoder)
 	{
 		FMemory::Memzero(data, sizeof(float) * datalen);
 		if (!bLoggedMissingDecoder.Exchange(true))
 		{
-			UE_LOG(LogTemp, Warning,
-				TEXT("OdinFmodAdapter[%s]: DSP callback is active but no decoder is assigned (Frames=%u, InputChannels=%d)"),
-				*GetPathName(), datalen, inchannels);
+			UE_LOG(LogTemp, Warning, TEXT("OdinFmodAdapter: DSP callback is active but no decoder is assigned (Frames=%u)"), datalen);
 		}
 		return FMOD_OK;
 	}
 
-	unsigned int requestedDataArrayLength = datalen;
-
-	const uint32 Result = SoundGenerator->OnGenerateAudio(data, (int32)requestedDataArrayLength);
-
-	if (Result != requestedDataArrayLength)
+	// The DSP outputs mono (the pan DSP spatializes it); a stereo decoder is downmixed.
+	const int32 NumChannels = DecoderChannels;
+	if (NumChannels == 1)
 	{
-		UE_LOG(LogTemp, Warning, TEXT("UOdinFmodAdapter: missmatch during FillSamplesBuffer in dspreadcallback"));
+		SoundGenerator->OnGenerateAudio(data, (int32)datalen);
 		return FMOD_OK;
+	}
+
+	const int32 NumSamples = (int32)datalen * NumChannels;
+	if (DecodeBuffer.Num() < NumSamples)
+	{
+		DecodeBuffer.SetNumUninitialized(NumSamples);
+	}
+	SoundGenerator->OnGenerateAudio(DecodeBuffer.GetData(), NumSamples);
+
+	const float Scale = 1.0f / NumChannels;
+	for (unsigned int Frame = 0; Frame < datalen; ++Frame)
+	{
+		float Sum = 0.0f;
+		for (int32 Ch = 0; Ch < NumChannels; ++Ch)
+		{
+			Sum += DecodeBuffer[Frame * NumChannels + Ch];
+		}
+		data[Frame] = Sum * Scale;
 	}
 
 	return FMOD_OK;
 }
-

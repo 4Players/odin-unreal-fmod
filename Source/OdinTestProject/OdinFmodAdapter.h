@@ -36,7 +36,7 @@ public:
 	// Sets default values for this component's properties
 	void BeginPlay() override;
 
-	void DestroyComponent(bool bPromoteChildren) override;
+	void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 
 	UOdinFmodAdapter();
 
@@ -47,8 +47,17 @@ public:
 
 	FMOD_RESULT dspreadcallback(FMOD_DSP_STATE* dsp_state, float* data, unsigned int datalen, int inchannels);
 
-	// Object Spatializer Parameters
+	/**
+	 * FMOD Studio bus the voice is routed into. Adapter will fall back to the master bus if the bus can't be found. Read in BeginPlay.
+	 */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Odin|Sound")
+	FString VoiceBusPath = TEXT("bus:/Voice");
 
+	/** If true, audio is positioned in 3D at this component. If false, it plays non-positional (e.g. for radio). Read in BeginPlay. */
+	UPROPERTY(EditAnywhere, BlueprintReadOnly, Category = "Odin|Sound")
+	bool bSpatialize = true;
+
+	// Object Spatializer Parameters
 	UPROPERTY(EditAnywhere, BlueprintReadOnly)
 	EFmodDspPan3dRolloffType RolloffType = EFmodDspPan3dRolloffType::FMOD_DSP_PAN_3D_ROLLOFF_LINEARSQUARED;
 
@@ -75,7 +84,7 @@ public:
 
 	static FMOD_RESULT OdinDSPReadCallback(FMOD_DSP_STATE* dsp_state, float* inbuffer, float* outbuffer, unsigned int length, int inchannels, int* outchannels);
 
-	FMOD::DSP* dsp_pan;
+	FMOD::DSP* dsp_pan = nullptr;
 	FMOD::DSP* mOdinDSP = nullptr;
 
 protected:
@@ -84,12 +93,23 @@ protected:
 	UOdinDecoder* PlaybackDecoder = nullptr;
 	TSharedPtr<FOdinSoundGenerator, ESPMode::ThreadSafe> SoundGenerator;
 	TAtomic<bool> bLoggedMissingDecoder { false };
+	TAtomic<bool> bHasDecoder { false };
+	TAtomic<int32> DecoderChannels { 1 };
+	// Mixer thread only: interleaved decoder output before the downmix to mono.
+	TArray<float> DecodeBuffer;
 
-	FMOD::ChannelGroup* group;
+	// This peer's own FMOD channel, playing mOdinDSP into the voice bus.
+	FMOD::Channel* Channel = nullptr;
+	FMOD::Studio::Bus* VoiceBus = nullptr;
+
+	void EnsureSoundGenerator();
+
+	// Stops the channel and releases the DSPs. Called from EndPlay and, in the editor, before FMOD tears down its PIE system.
+	void ReleaseFmodResources();
 
 	void Update3DPosition();
 
-	void UpdateAttenSettings();
+	void UpdateAttenuationSettings();
 
 	FMOD_VECTOR ConvertUnrealToFmodVector(FVector in, float scale = 1.0f);
 };
