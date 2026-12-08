@@ -185,6 +185,7 @@ void UOdinFmodAdapter::BeginPlay()
 	System->getCoreSystem(&CoreSystem);
 
 #if WITH_EDITOR
+	// copying FMODAudioComponent pattern. Required due to FMOD cleanup being done before Unreal EndPlay calls when in PIE
 	IFMODStudioModule::Get().PreEndPIEEvent().AddUObject(this, &UOdinFmodAdapter::ReleaseFmodResources);
 #endif
 
@@ -369,9 +370,11 @@ FMOD_RESULT UOdinFmodAdapter::dspreadcallback(FMOD_DSP_STATE* dsp_state, float* 
 	}
 
 	// The DSP outputs mono (the pan DSP spatializes it). A stereo decoder is downmixed.
+	// The generator leaves the buffer untouched if the decoder can't be popped (e.g. its handle became invalid), so start from silence.
 	const int32 NumChannels = DecoderChannels;
 	if (NumChannels == 1)
 	{
+		FMemory::Memzero(data, sizeof(float) * datalen);
 		SoundGenerator->OnGenerateAudio(data, (int32)datalen);
 		return FMOD_OK;
 	}
@@ -381,6 +384,7 @@ FMOD_RESULT UOdinFmodAdapter::dspreadcallback(FMOD_DSP_STATE* dsp_state, float* 
 	{
 		DecodeBuffer.SetNumUninitialized(NumSamples);
 	}
+	FMemory::Memzero(DecodeBuffer.GetData(), sizeof(float) * NumSamples);
 	SoundGenerator->OnGenerateAudio(DecodeBuffer.GetData(), NumSamples);
 
 	const float Scale = 1.0f / NumChannels;
