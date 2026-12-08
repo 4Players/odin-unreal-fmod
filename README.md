@@ -14,4 +14,12 @@ In order to fully understand the sample and the code feel free to visit our [det
 
 ## Quick Start
 
-The class is implemented in [this header](/Source/OdinTestProject/OdinFmodAdapter.h) and [this source file](/Source/OdinTestProject/OdinFmodAdapter.cpp). It can be assigned in your Player Character as a Component to use the Player Character's positional data for any attenuation. See the `Content/OdinContent/Blueprints/BP_OdinCharacter.uasset` in the sample project for reference. The `Content/OdinContent/Blueprints/C_OdinClient.uasset` blueprint showcases how to start passing incoming Voice Chat streams to FMOD using the provided adapter-class.
+The class is implemented in [this header](/Source/OdinTestProject/OdinFmodAdapter.h) and [this source file](/Source/OdinTestProject/OdinFmodAdapter.cpp). Add it as a component to the actor that represents the speaking peer, usually that peer's character. The voice plays from the component's position and is heard by the same listeners the FMOD plugin uses for all other FMOD sounds. See the `Content/OdinContent/Blueprints/BP_OdinCharacter.uasset` in the sample project for reference. The `Content/OdinContent/Blueprints/C_OdinClient.uasset` blueprint showcases how to start passing incoming Voice Chat streams to FMOD using the provided adapter-class.
+
+## Usage Notes
+
+- Attenuation distances are in meters, the units FMOD uses (1 m = 100 Unreal units). Change them at runtime with `SetAttenuation`.
+- `OutputGain` sets the voice volume from 0 (silent) to 1 (full).
+- Deactivating the component pauses the voice, and activating it resumes it.
+- `AssignOdinDecoder(nullptr)` detaches the current decoder. The voice then plays silence.
+- Override `GetVoiceVelocity` in C++ or Blueprints to supply your own velocity.

@@ -3,11 +3,11 @@
 #include "OdinFmodAdapter.h"
 #include "fmod_studio.hpp"
 #include "FMODStudioModule.h"
+#include "FMODUtils.h"
 #include "odin.h"
 #include "OdinFunctionLibrary.h"
 #include "OdinAudio/OdinDecoder.h"
 #include "OdinAudio/OdinSoundGenerator.h"
-#include <Kismet/KismetMathLibrary.h>
 
 void UOdinFmodAdapter::EnsureSoundGenerator()
 {
@@ -21,13 +21,19 @@ void UOdinFmodAdapter::EnsureSoundGenerator()
 
 void UOdinFmodAdapter::AssignOdinDecoder(UOdinDecoder* Decoder)
 {
+	EnsureSoundGenerator();
+
 	if (nullptr == Decoder)
 	{
-		UE_LOG(LogTemp, Error, TEXT("OdinFmodAdapter[%s]: AssignOdinDecoder received nullptr"), *GetPathName());
+		// Detaching on purpose: the DSP plays silence without logging a missing decoder.
+		bLoggedMissingDecoder.Store(true);
+		bHasDecoder = false;
+		SoundGenerator->SetOdinDecoder(nullptr);
+		PlaybackDecoder = nullptr;
+		UE_LOG(LogTemp, Log, TEXT("OdinFmodAdapter[%s]: decoder detached"), *GetPathName());
 		return;
 	}
 
-	EnsureSoundGenerator();
 	this->PlaybackDecoder = Decoder;
 
 	DecoderChannels = Decoder->bStereo ? 2 : 1;
@@ -50,7 +56,7 @@ void UOdinFmodAdapter::AssignOdinDecoder(UOdinDecoder* Decoder)
 			&& MixerRate != Decoder->SampleRate)
 		{
 			UE_LOG(LogTemp, Error,
-				TEXT("OdinFmodAdapter[%s]: decoder sample rate %d differs from the FMOD mixer rate %d. Voice will play at the wrong pitch; create the decoder with %d."),
+				TEXT("OdinFmodAdapter[%s]: decoder sample rate %d differs from the FMOD mixer rate %d. Voice will play at the wrong pitch, create the decoder with %d."),
 				*GetPathName(), Decoder->SampleRate, MixerRate, MixerRate);
 		}
 	}
@@ -71,6 +77,14 @@ void UOdinFmodAdapter::SetAttenuation(EFmodDspPan3dRolloffType InRolloffType, fl
 	Update3DPosition();
 }
 
+FVector UOdinFmodAdapter::GetVoiceVelocity_Implementation() const
+{
+	// Movement only updates the velocity of the actor's root component, so a child component usually reports zero.
+	const FVector OwnVelocity = GetComponentVelocity();
+	const AActor* Owner = GetOwner();
+	return (!OwnVelocity.IsNearlyZero() || !Owner) ? OwnVelocity : Owner->GetVelocity();
+}
+
 FMOD_RESULT UOdinFmodAdapter::OdinDSPReadCallback(FMOD_DSP_STATE* dsp_state, float* inbuffer, float* outbuffer, unsigned int length, int inchannels, int* outchannels)
 {
 	void* userdata;
@@ -88,50 +102,50 @@ void UOdinFmodAdapter::Update3DPosition()
 {
 	if (!Channel || !dsp_pan) return;
 
-	FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI attrs = { 0 };
+	FMOD::Studio::System* System = IFMODStudioModule::Get().GetStudioSystem(EFMODSystemContext::Runtime);
+	if (!System) return;
 
-	FMOD_3D_ATTRIBUTES relattr = { 0 };
-
+	// The voice is emitted from this component. Convert with the FMOD plugin's own helpers, so units and axes always match the listeners it sets.
 	FMOD_3D_ATTRIBUTES absattr = { 0 };
+	FMODUtils::Assign(absattr, GetComponentTransform());
+	absattr.velocity = FMODUtils::ConvertWorldVector(GetVoiceVelocity());
 
-	if (GEngine == nullptr) return;
+	// Use the listeners the FMOD plugin maintains for all other FMOD sounds
+	int NumListeners = 0;
+	if (System->getNumListeners(&NumListeners) != FMOD_OK || NumListeners < 1) return;
+	NumListeners = FMath::Min(NumListeners, FMOD_MAX_LISTENERS);
 
-	UWorld* world = this->GetWorld();
-	if (world == nullptr) return;
+	auto Dot = [](const FMOD_VECTOR& A, const FMOD_VECTOR& B) { return A.x * B.x + A.y * B.y + A.z * B.z; };
+	auto Sub = [](const FMOD_VECTOR& A, const FMOD_VECTOR& B) { return FMOD_VECTOR{ A.x - B.x, A.y - B.y, A.z - B.z }; };
 
-	ULocalPlayer* player = GEngine->GetGamePlayer(world, 0);
-	if (player == nullptr) return;
-
-	TObjectPtr<APlayerController> controller = player->PlayerController;
-	if (controller == nullptr) return;
-
-	// Same listener the FMOD plugin uses for all other FMOD sounds (usually the camera).
-	FVector ListenerLocation, ListenerFront, ListenerRight;
-	controller->GetAudioListenerPosition(ListenerLocation, ListenerFront, ListenerRight);
-	const FVector ListenerUp = FVector::CrossProduct(ListenerFront, ListenerRight);
-	const FVector ListenerVelocity = controller->GetPawn() ? controller->GetPawn()->GetVelocity() : FVector::ZeroVector;
-
-	// The relative attributes are expressed in the listener's own coordinate frame, so panning follows listener rotation.
-	auto ToListenerSpace = [&](const FVector& V)
+	FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI attrs = { 0 };
+	int Count = 0;
+	for (int ListenerIndex = 0; ListenerIndex < NumListeners; ++ListenerIndex)
 	{
-		return FVector(FVector::DotProduct(V, ListenerFront), FVector::DotProduct(V, ListenerRight), FVector::DotProduct(V, ListenerUp));
-	};
+		FMOD_3D_ATTRIBUTES Listener = { 0 };
+		if (System->getListenerAttributes(ListenerIndex, &Listener) != FMOD_OK) continue;
 
-	const FVector SourceForward = UKismetMathLibrary::GetForwardVector(this->GetComponentRotation());
-	const FVector SourceUp = UKismetMathLibrary::GetUpVector(this->GetComponentRotation());
+		float Weight = 1.0f;
+		System->getListenerWeight(ListenerIndex, &Weight);
 
-	relattr.position = ConvertUnrealToFmodVector(ToListenerSpace(this->GetComponentLocation() - ListenerLocation), 0.01f);
-	relattr.velocity = ConvertUnrealToFmodVector(ToListenerSpace(this->GetComponentVelocity() - ListenerVelocity), 0.01f);
-	relattr.forward = ConvertUnrealToFmodVector(ToListenerSpace(SourceForward));
-	relattr.up = ConvertUnrealToFmodVector(ToListenerSpace(SourceUp));
+		// The relative attributes are expressed in the listener's own frame, so panning follows listener rotation.
+		// FMOD is left-handed: right = up x forward.
+		const FMOD_VECTOR& L = Listener.forward;
+		const FMOD_VECTOR& U = Listener.up;
+		const FMOD_VECTOR R = { U.y * L.z - U.z * L.y, U.z * L.x - U.x * L.z, U.x * L.y - U.y * L.x };
+		auto ToListenerSpace = [&](const FMOD_VECTOR& V) { return FMOD_VECTOR{ Dot(V, R), Dot(V, U), Dot(V, L) }; };
 
-	absattr.position = ConvertUnrealToFmodVector(this->GetComponentLocation(), 0.01f);
-	absattr.velocity = ConvertUnrealToFmodVector(this->GetComponentVelocity(), 0.01f);
-	absattr.forward = ConvertUnrealToFmodVector(SourceForward);
-	absattr.up = ConvertUnrealToFmodVector(SourceUp);
+		FMOD_3D_ATTRIBUTES& Rel = attrs.relative[Count];
+		Rel.position = ToListenerSpace(Sub(absattr.position, Listener.position));
+		Rel.velocity = ToListenerSpace(Sub(absattr.velocity, Listener.velocity));
+		Rel.forward = ToListenerSpace(absattr.forward);
+		Rel.up = ToListenerSpace(absattr.up);
+		attrs.weight[Count] = Weight;
+		++Count;
+	}
+	if (Count == 0) return;
 
-	attrs.relative[0] = relattr;
-	attrs.numlisteners = 1;
+	attrs.numlisteners = Count;
 	attrs.absolute = absattr;
 
 	dsp_pan->setParameterData(FMOD_DSP_PAN_3D_POSITION, &attrs, sizeof(FMOD_DSP_PARAMETER_3DATTRIBUTES_MULTI));
@@ -139,6 +153,11 @@ void UOdinFmodAdapter::Update3DPosition()
 
 void UOdinFmodAdapter::UpdateAttenuationSettings()
 {
+	if (Channel)
+	{
+		Channel->setVolume(OutputGain);
+	}
+
 	if (!dsp_pan) return;
 
 	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_ROLLOFF, static_cast<int>(RolloffType));
@@ -147,16 +166,6 @@ void UOdinFmodAdapter::UpdateAttenuationSettings()
 	dsp_pan->setParameterInt(FMOD_DSP_PAN_3D_EXTENT_MODE, static_cast<int>(ExtentMode));
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_SOUND_SIZE, SoundSize);
 	dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_MIN_EXTENT, MinimumExtent);
-}
-
-FMOD_VECTOR UOdinFmodAdapter::ConvertUnrealToFmodVector(FVector in, float scale)
-{
-	auto Out = FMOD_VECTOR();
-	Out.x = in.Y * scale;
-	Out.y = in.Z * scale;
-	Out.z = in.X * scale;
-
-	return Out;
 }
 
 void UOdinFmodAdapter::BeginPlay()
@@ -201,7 +210,7 @@ void UOdinFmodAdapter::BeginPlay()
 	{
 		if (System->getBus(TCHAR_TO_UTF8(*VoiceBusPath), &VoiceBus) == FMOD_OK && VoiceBus->lockChannelGroup() == FMOD_OK)
 		{
-			// The bus's channel group is created asynchronously; flush so it exists now.
+			// The bus's channel group is created asynchronously. Flush so it exists now.
 			System->flushCommands();
 			if (VoiceBus->getChannelGroup(&OutputGroup) != FMOD_OK)
 			{
@@ -239,13 +248,12 @@ void UOdinFmodAdapter::BeginPlay()
 	{
 		if (Channel->addDSP(FMOD_CHANNELCONTROL_DSP_HEAD, dsp_pan) == FMOD_OK)
 		{
-			// Set Pan Output to Stereo
+			// Pan to the full speaker layout of the mix (stereo, 5.1, 7.1, ...)
 			dsp_pan->setParameterInt(FMOD_DSP_PAN_MODE, (int)FMOD_DSP_PAN_MODE_SURROUND);
 
 			// Set Pan Mode to full 3D Positional
 			dsp_pan->setParameterFloat(FMOD_DSP_PAN_3D_PAN_BLEND, 1.0f);
 
-			UpdateAttenuationSettings();
 			Update3DPosition();
 		}
 		else
@@ -256,7 +264,35 @@ void UOdinFmodAdapter::BeginPlay()
 		}
 	}
 
-	Channel->setPaused(false);
+	UpdateAttenuationSettings();
+
+	// Stays paused if the component starts inactive.
+	ApplyActiveState();
+}
+
+void UOdinFmodAdapter::Activate(bool bReset)
+{
+	Super::Activate(bReset);
+	ApplyActiveState();
+}
+
+void UOdinFmodAdapter::Deactivate()
+{
+	Super::Deactivate();
+	// Deactivate stops the tick, but TickComponent has to keep draining the decoder while the channel is paused.
+	SetComponentTickEnabled(true);
+	ApplyActiveState();
+}
+
+void UOdinFmodAdapter::ApplyActiveState()
+{
+	if (!Channel) return;
+
+	if (IsActive())
+	{
+		Update3DPosition();
+	}
+	Channel->setPaused(!IsActive());
 }
 
 void UOdinFmodAdapter::ReleaseFmodResources()
@@ -297,13 +333,17 @@ void UOdinFmodAdapter::EndPlay(const EEndPlayReason::Type EndPlayReason)
 UOdinFmodAdapter::UOdinFmodAdapter()
 {
 	PrimaryComponentTick.bCanEverTick = true;
+	bAutoActivate = true;
 }
 
 void UOdinFmodAdapter::TickComponent(float DeltaTime, ELevelTick TickType, FActorComponentTickFunction* ThisTickFunction)
 {
 	Super::TickComponent(DeltaTime, TickType, ThisTickFunction);
 
-	Update3DPosition();
+	if (IsActive())
+	{
+		Update3DPosition();
+	}
 
 	// Keeps the decoder drained if FMOD stops pulling the channel (virtualized or paused). No-op otherwise.
 	if (SoundGenerator && bHasDecoder)
@@ -328,7 +368,7 @@ FMOD_RESULT UOdinFmodAdapter::dspreadcallback(FMOD_DSP_STATE* dsp_state, float* 
 		return FMOD_OK;
 	}
 
-	// The DSP outputs mono (the pan DSP spatializes it); a stereo decoder is downmixed.
+	// The DSP outputs mono (the pan DSP spatializes it). A stereo decoder is downmixed.
 	const int32 NumChannels = DecoderChannels;
 	if (NumChannels == 1)
 	{
