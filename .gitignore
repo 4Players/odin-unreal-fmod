@@ -196,3 +196,7 @@ Plugins/Odin/Binaries/Win64/UnrealEditor-Win64-DebugGame.modules
 Plugins/Odin/Binaries/Win64/UnrealEditor.modules
 README.html
 README.pdf
+
+# FMOD for Unreal plugin, installed manually (see README)
+/Plugins/FMODStudio/
+/Plugins/FMODStudioNiagara/

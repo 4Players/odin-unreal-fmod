@@ -7,8 +7,24 @@ This Unreal Engine sample project shows how to implement and use a class that pa
 ## Pre-requisities
 [Odin V1 Fmod Adapter Branch](https://github.com/4Players/odin-unreal-fmod/tree/v1) or [Odin V2 Fmod Adapter Branch](https://github.com/4Players/odin-unreal-fmod/tree/v2)
 
-To be able to use the project you will need to have access to FMOD Studio and their Unreal Plugin. You can get them [here](https://www.fmod.com/download#fmodforunreal). Copy the content of the downloaded zip file into the Plugins folder of the project.
-Also you will need to install the Odin Voice Chat Plugin for Unreal, available [here](https://github.com/4Players/odin-sdk-unreal/releases) or in the [Unreal Marketplace](https://www.unrealengine.com/marketplace/en-US/product/4players-odin-sdk). This also needs to be copied to the Plugins folder.
+To be able to use the project you will need to have access to FMOD Studio and their Unreal Plugin. The FMOD plugin is not part of this repository to keep the download small, so you need to install it yourself before opening the project.
+
+### Installing the FMOD plugin
+
+The project uses FMOD for Unreal 2.03.15 with Unreal Engine 5.8.
+
+1. Download FMOD for Unreal 2.03.15 from the [FMOD download page](https://www.fmod.com/download#fmodforunreal). You need a free FMOD account. Pick the package that matches your engine version and platform.
+2. Extract the zip file. It contains the folders `FMODStudio` and `FMODStudioNiagara`.
+3. Copy both folders into the `Plugins` folder of the project, so you end up with `Plugins/FMODStudio` and `Plugins/FMODStudioNiagara`.
+4. Open `OdinTestProject.uproject`. If Unreal asks to rebuild modules, confirm.
+
+If you also want to edit sounds, install FMOD Studio 2.03.15 from the same page. The Studio version should match the plugin version.
+
+More details are in the [FMOD for Unreal user guide](https://www.fmod.com/docs/2.03/unreal/user-guide.html).
+
+### Odin plugin
+
+The Odin Voice Chat Plugin for Unreal is already included in the repository at `Plugins/Odin`, so there is nothing to install. If you want to use a different version, you can get it [here](https://github.com/4Players/odin-sdk-unreal/releases) or in the [Unreal Marketplace](https://www.unrealengine.com/marketplace/en-US/product/4players-odin-sdk) and replace the contents of `Plugins/Odin`.
 
 In order to fully understand the sample and the code feel free to visit our [detailed integration guide](https://docs.4players.io/voice/unreal/guides/odin-fmod-unreal/).
 
